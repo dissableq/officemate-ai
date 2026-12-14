@@ -1,0 +1,323 @@
+import type { ModelProfile } from '../src/types';
+
+function cleanBaseUrl(rawUrl: string): string {
+  return (rawUrl || '').trim().replace(/\/+$/, '');
+}
+
+function buildEndpointCandidates(baseUrl: string, suffix: string): string[] {
+  const clean = cleanBaseUrl(baseUrl);
+  if (!clean) return [];
+  const primary = `${clean}${suffix}`;
+  try {
+    const parsed = new URL(clean);
+    if (parsed.pathname === '' || parsed.pathname === '/') {
+      return [primary, `${clean}/v1${suffix}`];
+    }
+  } catch {
+    // ignore malformed URL here; fetch will report clear error
+  }
+  return [primary];
+}
+
+function formatHttpError(status: number, bodyText: string): string {
+  let detail = bodyText;
+  try {
+    const parsed = JSON.parse(bodyText);
+    detail = parsed?.error?.message || parsed?.message || bodyText;
+  } catch {
+    // keep raw text
+  }
+  if (status === 401 || status === 403) {
+    return `鉴权失败 (${status})：请检查 API Key 是否正确或已过期。详情：${detail.slice(0, 180)}`;
+  }
+  if (status === 404) {
+    return `接口或模型不存在 (404)：请检查 Base URL 与模型名称。详情：${detail.slice(0, 180)}`;
+  }
+  if (status === 429) {
+    return `请求限流或账户余额不足 (429)：${detail.slice(0, 180)}`;
+  }
+  return `请求失败 (HTTP ${status})：${detail.slice(0, 220)}`;
+}
+
+const ANTHROPIC_DEFAULT_MODELS = [
+  'claude-sonnet-4-20250514',
+  'claude-3-7-sonnet-latest',
+  'claude-3-5-sonnet-20241022',
+  'claude-3-5-haiku-latest',
+];
+
+export async function fetchModels(profile: ModelProfile): Promise<{ ok: boolean; models: string[]; error?: string }> {
+  const baseUrl = cleanBaseUrl(profile.baseUrl);
+  if (!baseUrl) {
+    return { ok: false, models: [], error: '请先填写 API Base URL。' };
+  }
+
+  if (profile.provider === 'anthropic') {
+    const url = `${baseUrl}/v1/models`;
+    try {
+      const resp = await fetch(url, {
+        method: 'GET',
+        headers: {
+          'x-api-key': profile.apiKey || '',
+          'anthropic-version': '2023-06-01',
+        },
+        signal: AbortSignal.timeout(12000),
+      });
+      if (resp.ok) {
+        const json = (await resp.json()) as { data?: Array<{ id?: string }> };
+        const ids = (json.data || []).map((m) => m.id).filter((x): x is string => Boolean(x));
+        if (ids.length > 0) {
+          return { ok: true, models: ids };
+        }
+      }
+    } catch {
+      // Fallback to curated Anthropic list when /v1/models is unavailable on relay endpoints
+    }
+    return { ok: true, models: ANTHROPIC_DEFAULT_MODELS };
+  }
+
+  const candidates = buildEndpointCandidates(baseUrl, '/models');
+  let lastError = '未能从服务器获取模型列表。';
+  for (const url of candidates) {
+    try {
+      const headers: Record<string, string> = {};
+      if (profile.apiKey) {
+        headers.Authorization = `Bearer ${profile.apiKey}`;
+      }
+      const resp = await fetch(url, {
+        method: 'GET',
+        headers,
+        signal: AbortSignal.timeout(15000),
+      });
+      if (!resp.ok) {
+        const txt = await resp.text();
+        lastError = formatHttpError(resp.status, txt);
+        if (resp.status === 404) continue;
+        return { ok: false, models: [], error: lastError };
+      }
+      const json = (await resp.json()) as { data?: Array<{ id?: string }>; models?: Array<{ name?: string; id?: string }> };
+      const rawList = Array.isArray(json.data)
+        ? json.data.map((m) => m.id)
+        : Array.isArray(json.models)
+          ? json.models.map((m) => m.id || m.name)
+          : [];
+      const unique = Array.from(new Set(rawList.filter((x): x is string => Boolean(x)))).sort();
+      if (unique.length === 0) {
+        return { ok: false, models: [], error: '接口返回成功，但模型列表为空，请手动输入模型名。' };
+      }
+      return { ok: true, models: unique };
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : String(err);
+    }
+  }
+  return { ok: false, models: [], error: lastError };
+}
+
+export async function testModelConnection(
+  profile: ModelProfile
+): Promise<{ ok: boolean; latencyMs?: number; reply?: string; error?: string }> {
+  const baseUrl = cleanBaseUrl(profile.baseUrl);
+  if (!baseUrl) {
+    return { ok: false, error: '请填写 Base URL。' };
+  }
+  if (!profile.model.trim()) {
+    return { ok: false, error: '请先填写或拉取并选择一个模型名称。' };
+  }
+
+  const started = Date.now();
+  try {
+    if (profile.provider === 'anthropic') {
+      const resp = await fetch(`${baseUrl}/v1/messages`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-api-key': profile.apiKey || '',
+          'anthropic-version': '2023-06-01',
+        },
+        body: JSON.stringify({
+          model: profile.model.trim(),
+          max_tokens: 16,
+          messages: [{ role: 'user', content: 'Reply OK' }],
+        }),
+        signal: AbortSignal.timeout(20000),
+      });
+      if (!resp.ok) {
+        return { ok: false, error: formatHttpError(resp.status, await resp.text()) };
+      }
+      const data = (await resp.json()) as { content?: Array<{ text?: string }> };
+      const reply = data.content?.[0]?.text || 'OK';
+      return { ok: true, latencyMs: Date.now() - started, reply };
+    }
+
+    const candidates = buildEndpointCandidates(baseUrl, '/chat/completions');
+    let lastErr = '连接失败';
+    for (const url of candidates) {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (profile.apiKey) {
+        headers.Authorization = `Bearer ${profile.apiKey}`;
+      }
+      const resp = await fetch(url, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          model: profile.model.trim(),
+          messages: [{ role: 'user', content: 'Reply OK' }],
+          max_tokens: 16,
+          temperature: 0,
+        }),
+        signal: AbortSignal.timeout(20000),
+      });
+      if (!resp.ok) {
+        lastErr = formatHttpError(resp.status, await resp.text());
+        if (resp.status === 404) continue;
+        return { ok: false, error: lastErr };
+      }
+      const data = (await resp.json()) as {
+        choices?: Array<{ message?: { content?: string } }>;
+      };
+      const reply = data.choices?.[0]?.message?.content || 'OK';
+      return { ok: true, latencyMs: Date.now() - started, reply };
+    }
+    return { ok: false, error: lastErr };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+export async function streamChatCompletion(
+  profile: ModelProfile,
+  messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>,
+  onChunk: (delta?: string, reasoningDelta?: string) => void,
+  signal: AbortSignal
+): Promise<void> {
+  const baseUrl = cleanBaseUrl(profile.baseUrl);
+  if (!baseUrl) {
+    throw new Error('模型 Base URL 为空，请前往设置页配置。');
+  }
+  if (!profile.model.trim()) {
+    throw new Error('模型名称为空，请前往设置页填写或拉取模型列表。');
+  }
+
+  if (profile.provider === 'anthropic') {
+    const systemParts = messages.filter((m) => m.role === 'system').map((m) => m.content);
+    const chatMessages = messages
+      .filter((m) => m.role !== 'system')
+      .map((m) => ({ role: m.role, content: m.content }));
+
+    const resp = await fetch(`${baseUrl}/v1/messages`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-api-key': profile.apiKey || '',
+        'anthropic-version': '2023-06-01',
+      },
+      body: JSON.stringify({
+        model: profile.model.trim(),
+        max_tokens: 4096,
+        temperature: profile.temperature ?? 0.2,
+        system: systemParts.join('\n\n'),
+        messages: chatMessages,
+        stream: true,
+      }),
+      signal,
+    });
+
+    if (!resp.ok) {
+      throw new Error(formatHttpError(resp.status, await resp.text()));
+    }
+    await readSseLines(resp, (dataStr) => {
+      if (!dataStr || dataStr === '[DONE]') return;
+      try {
+        const evt = JSON.parse(dataStr) as {
+          type?: string;
+          delta?: { type?: string; text?: string };
+        };
+        if (evt.type === 'content_block_delta' && evt.delta?.text) {
+          onChunk(evt.delta.text, undefined);
+        }
+      } catch {
+        // ignore partial keepalive frames
+      }
+    });
+    return;
+  }
+
+  const candidates = buildEndpointCandidates(baseUrl, '/chat/completions');
+  let resp: Response | null = null;
+  let lastErr = '连接模型接口失败';
+  for (const url of candidates) {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (profile.apiKey) {
+      headers.Authorization = `Bearer ${profile.apiKey}`;
+    }
+    const attempt = await fetch(url, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        model: profile.model.trim(),
+        messages,
+        temperature: profile.temperature ?? 0.2,
+        stream: true,
+      }),
+      signal,
+    });
+    if (attempt.ok) {
+      resp = attempt;
+      break;
+    }
+    lastErr = formatHttpError(attempt.status, await attempt.text());
+    if (attempt.status !== 404) {
+      throw new Error(lastErr);
+    }
+  }
+
+  if (!resp) {
+    throw new Error(lastErr);
+  }
+
+  await readSseLines(resp, (dataStr) => {
+    if (!dataStr || dataStr === '[DONE]') return;
+    try {
+      const evt = JSON.parse(dataStr) as {
+        choices?: Array<{
+          delta?: { content?: string; reasoning_content?: string };
+        }>;
+      };
+      const delta = evt.choices?.[0]?.delta;
+      if (delta?.reasoning_content) {
+        onChunk(undefined, delta.reasoning_content);
+      }
+      if (delta?.content) {
+        onChunk(delta.content, undefined);
+      }
+    } catch {
+      // ignore malformed SSE keepalive line
+    }
+  });
+}
+
+async function readSseLines(resp: Response, onData: (dataStr: string) => void): Promise<void> {
+  if (!resp.body) {
+    throw new Error('模型服务返回了空响应体。');
+  }
+  const reader = resp.body.getReader();
+  const decoder = new TextDecoder('utf-8');
+  let buffer = '';
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const lines = buffer.split(/\r?\n/);
+    buffer = lines.pop() ?? '';
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed || !trimmed.startsWith('data:')) continue;
+      const dataStr = trimmed.slice(5).trim();
+      onData(dataStr);
+    }
+  }
+  if (buffer.trim().startsWith('data:')) {
+    onData(buffer.trim().slice(5).trim());
+  }
+}

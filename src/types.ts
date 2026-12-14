@@ -1,0 +1,226 @@
+export type OfficeAppType = 'excel' | 'word' | 'ppt' | 'none';
+
+export interface WindowRect {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+  width: number;
+  height: number;
+}
+
+export interface OfficeWindowInfo {
+  app: Exclude<OfficeAppType, 'none'>;
+  hwnd: number;
+  title: string;
+  rect: WindowRect;
+  minimized: boolean;
+  maximized: boolean;
+}
+
+export interface PptShapeInfo {
+  index: number;
+  name: string;
+  text: string;
+}
+
+export interface OfficeContext {
+  app: OfficeAppType;
+  connected: boolean;
+  reason?: string;
+  openApps: Array<Exclude<OfficeAppType, 'none'>>;
+  activeWindow: OfficeWindowInfo | null;
+  undoAvailable: number;
+
+  // Excel fields
+  workbookName?: string;
+  sheetName?: string;
+  sheetNames?: string[];
+  selectionAddress?: string;
+  effectiveAddress?: string;
+  usedRangeAddress?: string;
+  startRow?: number;
+  startCol?: number;
+  rowCount?: number;
+  colCount?: number;
+  originalRowCount?: number;
+  originalColCount?: number;
+  truncated?: boolean;
+  values?: unknown[][];
+  formulas?: unknown[][] | null;
+  headerRow?: unknown[] | null;
+  note?: string | null;
+
+  // Word fields
+  documentName?: string;
+  selectionText?: string;
+  hasSelection?: boolean;
+  selectionStart?: number;
+  selectionEnd?: number;
+  paragraphCount?: number;
+  cursorContext?: string;
+
+  // PPT fields
+  presentationName?: string;
+  slideCount?: number;
+  currentSlideIndex?: number;
+  slideTitle?: string;
+  shapes?: PptShapeInfo[];
+  selectedText?: string;
+  notes?: string;
+}
+
+export interface OfficeAction {
+  id?: string;
+  type: string;
+  title?: string;
+  params: Record<string, unknown>;
+}
+
+export interface ActionPlan {
+  summary: string;
+  actions: OfficeAction[];
+  sourceLabel?: string;
+}
+
+export interface ActionPreviewItem {
+  id?: string;
+  type: string;
+  title: string;
+  target: string;
+  risk: 'low' | 'medium' | 'high';
+  supported: boolean;
+}
+
+export interface ActionExecuteItemResult {
+  id: string;
+  type: string;
+  ok: boolean;
+  message?: string;
+  error?: string;
+}
+
+export interface ActionExecuteResponse {
+  ok: boolean;
+  results: ActionExecuteItemResult[];
+  undoAvailable: number;
+  error?: string;
+}
+
+export interface UndoResponse {
+  ok: boolean;
+  messages?: string[];
+  errors?: string[];
+  error?: string;
+  undoAvailable: number;
+}
+
+export type ModelProviderKind = 'openai' | 'anthropic';
+
+export interface ModelProfile {
+  id: string;
+  name: string;
+  provider: ModelProviderKind;
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+  temperature?: number;
+}
+
+export interface ModelPresetTemplate {
+  key: string;
+  name: string;
+  provider: ModelProviderKind;
+  baseUrl: string;
+  defaultModel: string;
+  hint: string;
+}
+
+export interface WebAiSite {
+  id: string;
+  name: string;
+  url: string;
+  partition: string;
+  enabled: boolean;
+  builtin?: boolean;
+}
+
+export interface WorkbenchPreferences {
+  confirmBeforeApply: boolean;
+  autoDock: boolean;
+  alwaysOnTop: boolean;
+  wideMode: boolean;
+  pollIntervalMs: number;
+}
+
+export interface WorkbenchConfig {
+  modelProfiles: ModelProfile[];
+  activeModelId: string;
+  webAiSites: WebAiSite[];
+  activeWebSiteId: string;
+  preferences: WorkbenchPreferences;
+}
+
+export interface ChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  reasoning?: string;
+  timestamp: number;
+  actionPlan?: ActionPlan | null;
+  actionStatus?: 'pending' | 'applied' | 'failed' | 'undone';
+  actionResults?: ActionExecuteItemResult[];
+  error?: string;
+}
+
+export interface ChatStreamPayload {
+  requestId: string;
+  delta?: string;
+  reasoningDelta?: string;
+  done?: boolean;
+  error?: string;
+}
+
+export interface WorkbenchAPI {
+  // Window controls
+  minimizeWindow: () => Promise<void>;
+  closeWindow: () => Promise<void>;
+  setAlwaysOnTop: (flag: boolean) => Promise<void>;
+  setWideMode: (wide: boolean) => Promise<void>;
+  dockToOfficeNow: () => Promise<boolean>;
+
+  // Office bridge
+  getOfficeContext: (app?: string) => Promise<OfficeContext>;
+  previewActions: (actions: OfficeAction[]) => Promise<{ ok: boolean; count: number; items: ActionPreviewItem[]; undoAvailable: number }>;
+  executeActions: (actions: OfficeAction[]) => Promise<ActionExecuteResponse>;
+  undoLastAction: () => Promise<UndoResponse>;
+  openDemoExcel: () => Promise<{ ok: boolean; workbookName?: string; error?: string }>;
+  onContextUpdate: (cb: (ctx: OfficeContext) => void) => () => void;
+
+  // Config & presets
+  getConfig: () => Promise<WorkbenchConfig>;
+  saveConfig: (config: WorkbenchConfig) => Promise<WorkbenchConfig>;
+  getModelPresets: () => Promise<ModelPresetTemplate[]>;
+
+  // LLM operations
+  fetchModels: (profile: ModelProfile) => Promise<{ ok: boolean; models: string[]; error?: string }>;
+  testModelConnection: (profile: ModelProfile) => Promise<{ ok: boolean; latencyMs?: number; reply?: string; error?: string }>;
+  startChatStream: (
+    requestId: string,
+    profileId: string,
+    messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>
+  ) => Promise<{ ok: boolean; error?: string }>;
+  abortChatStream: (requestId: string) => Promise<void>;
+  onChatStreamChunk: (cb: (payload: ChatStreamPayload) => void) => () => void;
+
+  // Utilities
+  readClipboardText: () => Promise<string>;
+  writeClipboardText: (text: string) => Promise<void>;
+  openExternalUrl: (url: string) => Promise<void>;
+}
+
+declare global {
+  interface Window {
+    workbenchAPI: WorkbenchAPI;
+  }
+}

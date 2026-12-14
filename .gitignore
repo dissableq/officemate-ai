@@ -1,0 +1,12 @@
+node_modules/
+dist/
+dist-electron/
+release/
+build-resources/
+build/raw-icon.*
+python-bridge/.venv/
+python-bridge/__pycache__/
+python-bridge/**/__pycache__/
+.pytest_cache/
+*.log
+*.spec

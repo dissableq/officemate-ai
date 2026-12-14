@@ -1,0 +1,13 @@
+[project]
+name = "office-ai-bridge"
+version = "0.1.0"
+description = "Local Office COM automation and window tracking bridge for Office AI Workbench"
+requires-python = ">=3.11"
+dependencies = [
+    "pywin32>=306",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+]
