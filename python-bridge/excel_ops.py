@@ -919,6 +919,99 @@ def execute_excel_action(action_type: str, params: dict[str, Any]) -> tuple[str,
                 )
                 return f"已在 {target_ws.Name} 创建{chart_type_key}图表「{title}」", snapshots
 
+            if action_type == "excel.clear_formatting":
+                target_ws, rng = resolve_target_range(xl, ws, params.get("range"))
+                snapshots.append(capture_range_snapshot(target_ws, rng))
+                rng.Interior.ColorIndex = XL_COLOR_INDEX_NONE
+                rng.Font.ColorIndex = -4105  # xlColorIndexAutomatic
+                rng.Font.Bold = False
+                rng.Font.Italic = False
+                try:
+                    rng.Borders.LineStyle = XL_COLOR_INDEX_NONE  # xlLineStyleNone
+                except Exception:
+                    pass
+                addr = str(rng.Address).replace("$", "")
+                return f"已清除 {target_ws.Name}!{addr} 的填充、字体颜色及边框样式", snapshots
+
+            if action_type == "excel.auto_sum":
+                target_ws, rng = resolve_target_range(xl, ws, params.get("range"))
+                rows = int(rng.Rows.Count)
+                cols = int(rng.Columns.Count)
+                start_row = int(rng.Row)
+                start_col = int(rng.Column)
+                matrix = normalize_matrix(rng.Value, rows, cols)
+
+                has_header = False
+                if rows > 1 and matrix:
+                    first_row_nums = sum(1 for cell in matrix[0] if _parse_number(cell) is not None)
+                    has_header = first_row_nums == 0
+
+                data_start_offset = 1 if has_header else 0
+                data_start_row = start_row + data_start_offset
+                data_end_row = start_row + rows - 1
+                if data_end_row < data_start_row:
+                    raise OfficeBridgeError("选区行数不足，无法生成自动合计公式。")
+
+                numeric_col_offsets: list[int] = []
+                for c_off in range(cols):
+                    if any(_parse_number(matrix[r_off][c_off]) is not None for r_off in range(data_start_offset, rows)):
+                        numeric_col_offsets.append(c_off)
+                if not numeric_col_offsets:
+                    raise OfficeBridgeError("选定区域内未检测到可求和的数值列。")
+
+                add_row_total = bool(params.get("addRowTotal", True))
+                add_col_total = bool(params.get("addColTotal", False))
+                summary_parts: list[str] = []
+
+                if add_row_total:
+                    total_row = start_row + rows
+                    row_rng = target_ws.Range(
+                        target_ws.Cells(total_row, start_col),
+                        target_ws.Cells(total_row, start_col + cols - 1),
+                    )
+                    snapshots.append(capture_range_snapshot(target_ws, row_rng))
+                    row_formulas: list[Any] = []
+                    for c_off in range(cols):
+                        if c_off in numeric_col_offsets:
+                            col_let = col_index_to_letter(start_col + c_off)
+                            row_formulas.append(f"=SUM({col_let}{data_start_row}:{col_let}{data_end_row})")
+                        elif c_off == 0:
+                            row_formulas.append("合计")
+                        else:
+                            row_formulas.append("")
+                    if cols == 1:
+                        row_rng.Formula = row_formulas[0]
+                    else:
+                        row_rng.Formula = (tuple(row_formulas),)
+                    row_rng.Font.Bold = True
+                    row_rng.Interior.Color = hex_to_bgr_int("#EAF6EF")
+                    summary_parts.append(f"下方合计行 {str(row_rng.Address).replace('$', '')}")
+
+                if add_col_total:
+                    total_col = start_col + cols
+                    col_rng = target_ws.Range(
+                        target_ws.Cells(start_row, total_col),
+                        target_ws.Cells(start_row + rows - 1, total_col),
+                    )
+                    snapshots.append(capture_range_snapshot(target_ws, col_rng))
+                    first_num_let = col_index_to_letter(start_col + numeric_col_offsets[0])
+                    last_num_let = col_index_to_letter(start_col + numeric_col_offsets[-1])
+                    col_formulas: list[list[Any]] = []
+                    for r_off in range(rows):
+                        if has_header and r_off == 0:
+                            col_formulas.append(["行合计"])
+                        else:
+                            r_num = start_row + r_off
+                            col_formulas.append([f"=SUM({first_num_let}{r_num}:{last_num_let}{r_num})"])
+                    if rows == 1:
+                        col_rng.Formula = col_formulas[0][0]
+                    else:
+                        col_rng.Formula = tuple(tuple(r) for r in col_formulas)
+                    col_rng.Font.Bold = True
+                    summary_parts.append(f"右侧合计列 {str(col_rng.Address).replace('$', '')}")
+
+                return f"已生成{'与'.join(summary_parts) or '自动合计'}", snapshots
+
             if action_type in ("excel.insert_rows_cols", "excel.delete_rows_cols"):
                 target_ws, rng = resolve_target_range(xl, ws, params.get("range"))
                 used = target_ws.UsedRange

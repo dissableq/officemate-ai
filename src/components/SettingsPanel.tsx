@@ -474,6 +474,34 @@ export function SettingsPanel({ config, presets, onSaveConfig }: SettingsPanelPr
             }
           />
         </label>
+
+        <label className="check-row">
+          <span>关闭窗口时收进系统托盘（快捷键 Alt+Shift+O 一键唤起/隐藏）</span>
+          <input
+            type="checkbox"
+            checked={config.preferences.minimizeToTray}
+            onChange={(e) =>
+              void onSaveConfig({
+                ...config,
+                preferences: { ...config.preferences, minimizeToTray: e.target.checked },
+              })
+            }
+          />
+        </label>
+
+        <label className="check-row">
+          <span>切换到免费网页 AI 时自动展宽界面，切回对话时恢复窄栏</span>
+          <input
+            type="checkbox"
+            checked={config.preferences.autoWideOnWebAi}
+            onChange={(e) =>
+              void onSaveConfig({
+                ...config,
+                preferences: { ...config.preferences, autoWideOnWebAi: e.target.checked },
+              })
+            }
+          />
+        </label>
       </section>
     </div>
   );

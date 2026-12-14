@@ -153,6 +153,28 @@ def test_excel_full_workflow_and_undo(monkeypatch):
         undo_chart_sheet = action_executor.undo_last_batch()
         assert undo_chart_sheet["ok"] is True
         assert int(ws.ChartObjects().Count) == 0
+
+        # 6. Auto sum (row & col total) + clear formatting + undo
+        res_sum = action_executor.execute_actions(
+            [
+                {
+                    "type": "excel.auto_sum",
+                    "params": {"range": "A1:D4", "addRowTotal": True, "addColTotal": True},
+                },
+                {
+                    "type": "excel.clear_formatting",
+                    "params": {"range": "A5:D5"},
+                },
+            ]
+        )
+        assert res_sum["ok"] is True
+        assert ws.Range("A5").Value == "合计"
+        assert ws.Range("B5").Value == 340
+        assert int(ws.Range("B5").Interior.ColorIndex) == excel_ops.XL_COLOR_INDEX_NONE
+
+        undo_sum = action_executor.undo_last_batch()
+        assert undo_sum["ok"] is True
+        assert ws.Range("A5").Value in (None, "")
     finally:
         if wb is not None:
             try:

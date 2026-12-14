@@ -15,8 +15,9 @@ const api: WorkbenchAPI = {
   setWideMode: (wide) => ipcRenderer.invoke('window:setWideMode', wide),
   dockToOfficeNow: () => ipcRenderer.invoke('window:dockNow'),
 
-  getOfficeContext: (app) => ipcRenderer.invoke('office:getContext', app),
+  getOfficeContext: (app, hwnd) => ipcRenderer.invoke('office:getContext', app, hwnd),
   setTargetApp: (app) => ipcRenderer.invoke('office:setTargetApp', app),
+  setTargetWindow: (app, hwnd) => ipcRenderer.invoke('office:setTargetWindow', { app, hwnd }),
   previewActions: (actions: OfficeAction[]) => ipcRenderer.invoke('office:previewActions', actions),
   executeActions: (actions: OfficeAction[]) => ipcRenderer.invoke('office:executeActions', actions),
   undoLastAction: () => ipcRenderer.invoke('office:undoLast'),

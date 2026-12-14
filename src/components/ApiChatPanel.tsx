@@ -45,6 +45,16 @@ const QUICK_PROMPTS: Record<OfficeAppType, Array<{ title: string; desc: string; 
       desc: '排序并添加网格边框与自动列宽',
       prompt: '请按当前选区最后一列数值从高到低排序（保留首行表头），并为选区加上细边框和自动调整列宽。',
     },
+    {
+      title: '将选中 Excel 数据生成一页 PPT 汇报',
+      desc: '跨文档联动：把表格提炼成 PPT 要点页（需已打开 PPT）',
+      prompt: '请根据我当前选中的 Excel 数据提炼关键结论与亮点，直接通过 ppt.add_slide 在 PowerPoint 中生成一页总结汇报幻灯片并附演讲备注。',
+    },
+    {
+      title: '清除选区杂乱底色与多余格式',
+      desc: '保留全部数值与公式，一键还原干净白底',
+      prompt: '请使用 excel.clear_formatting 清除我当前选区的背景色、字体颜色和多余边框。',
+    },
   ],
   word: [
     {

@@ -24,11 +24,20 @@ export interface PptShapeInfo {
   text: string;
 }
 
+export interface OfficeWindowSummary {
+  hwnd: number;
+  app: Exclude<OfficeAppType, 'none'>;
+  title: string;
+  minimized: boolean;
+}
+
 export interface OfficeContext {
   app: OfficeAppType;
   connected: boolean;
   reason?: string;
   openApps: Array<Exclude<OfficeAppType, 'none'>>;
+  windows?: OfficeWindowSummary[];
+  lockedHwnd?: number | null;
   activeWindow: OfficeWindowInfo | null;
   undoAvailable: number;
 
@@ -154,6 +163,9 @@ export interface WorkbenchPreferences {
   alwaysOnTop: boolean;
   wideMode: boolean;
   pollIntervalMs: number;
+  minimizeToTray: boolean;
+  autoWideOnWebAi: boolean;
+  globalShortcut: string;
 }
 
 export interface WorkbenchConfig {
@@ -193,8 +205,9 @@ export interface WorkbenchAPI {
   dockToOfficeNow: () => Promise<boolean>;
 
   // Office bridge
-  getOfficeContext: (app?: string) => Promise<OfficeContext>;
+  getOfficeContext: (app?: string, hwnd?: number | null) => Promise<OfficeContext>;
   setTargetApp: (app: string) => Promise<void>;
+  setTargetWindow: (app: string, hwnd?: number | null) => Promise<void>;
   previewActions: (actions: OfficeAction[]) => Promise<{ ok: boolean; count: number; items: ActionPreviewItem[]; undoAvailable: number }>;
   executeActions: (actions: OfficeAction[]) => Promise<ActionExecuteResponse>;
   undoLastAction: () => Promise<UndoResponse>;

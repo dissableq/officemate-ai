@@ -65,6 +65,7 @@ export function serializeOfficeContext(ctx: OfficeContext | null): string {
     if (ctx.note) {
       parts.push(`- 提示：${ctx.note}`);
     }
+    parts.push('- 当前已打开的 Office 应用列表：' + ((ctx.openApps || []).join(', ') || ctx.app));
     parts.push('- 选区内容（带精确行列坐标）：\n' + formatExcelGridPreview(ctx));
     return parts.join('\n');
   }
@@ -120,6 +121,8 @@ JSON 格式：
    - "excel.sort_range": { "range": "SELECTION", "columnIndex": 1, "order": "desc"|"asc", "hasHeader": true }
    - "excel.add_sheet": { "name": "汇总表", "headers": ["项目","数值"], "rows": [["A", 100]] }
    - "excel.create_chart": { "dataRange": "SELECTION", "chartType": "column"|"bar"|"line"|"pie"|"area", "title": "图表标题" }
+   - "excel.auto_sum": { "range": "SELECTION", "addRowTotal": true, "addColTotal": false }（自动识别数值列生成下方总计行或右侧合计列）
+   - "excel.clear_formatting": { "range": "SELECTION" }（清除选区填充色、字体颜色及边框）
    - "excel.insert_rows_cols" / "excel.delete_rows_cols": { "range": "SELECTION", "target": "row"|"column" }
 2. Word:
    - "word.replace_selection": { "text": "替换后的正文" }
@@ -130,7 +133,8 @@ JSON 格式：
 3. PowerPoint:
    - "ppt.update_slide_text": { "text": "新文本", "shapeIndex": 2 }
    - "ppt.add_slide": { "title": "页面标题", "bullets": ["要点1", "要点2"], "notes": "演讲者备注" }
-   - "ppt.set_notes": { "notes": "演讲稿内容", "append": false }`;
+   - "ppt.set_notes": { "notes": "演讲稿内容", "append": false }
+4. 跨文档联动：当上下文显示多个 Office 应用已打开时，可在同一批 actions 中把 Excel 数据直接写成 word.insert_table 或 ppt.add_slide！`;
 
 export function buildApiSystemPrompt(ctx: OfficeContext | null): string {
   return [
@@ -164,7 +168,7 @@ export function buildWebAiPrompt(userInstruction: string, ctx: OfficeContext | n
     '  ]',
     '}',
     '```',
-    '可用 type 包括：excel.write_values / excel.write_formulas / excel.format_range / excel.conditional_highlight / excel.clean_data / excel.sort_range / excel.add_sheet / excel.create_chart / word.replace_selection / word.insert_text / word.insert_table / ppt.update_slide_text / ppt.add_slide / ppt.set_notes。',
+    '可用 type 包括：excel.write_values / excel.write_formulas / excel.auto_sum / excel.clear_formatting / excel.format_range / excel.conditional_highlight / excel.clean_data / excel.sort_range / excel.add_sheet / excel.create_chart / word.replace_selection / word.insert_text / word.insert_table / ppt.update_slide_text / ppt.add_slide / ppt.set_notes。',
     '注意 Excel 写公式请用标准英文函数名并核对上方准确的行号列坐标；如果是纯数据表格也可给二维 values 数组。',
   ].join('\n');
 }

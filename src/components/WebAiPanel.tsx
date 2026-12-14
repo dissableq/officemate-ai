@@ -9,7 +9,7 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
-import type { ActionExecuteItemResult, ActionPlan, OfficeAction, OfficeContext, WebAiSite } from '../types';
+import type { ActionExecuteItemResult, ActionPlan, OfficeAction, OfficeAppType, OfficeContext, WebAiSite } from '../types';
 import { parseAiResponseToActionPlan } from '../utils/actionParser';
 import { buildWebAiPrompt } from '../utils/promptBuilder';
 import { ActionPreviewCard } from './ActionPreviewCard';
@@ -26,6 +26,29 @@ interface WebAiPanelProps {
   onUndo: () => Promise<void>;
   onOpenSettings: () => void;
 }
+
+const WEB_QUICK_PILLS: Record<OfficeAppType, Array<{ label: string; prompt: string }>> = {
+  excel: [
+    { label: '+ 合计公式', prompt: '在选区右侧或下方自动写入动态 SUM 合计公式并设置千分位格式' },
+    { label: '标红低于均值', prompt: '将选区数值列中低于平均值的单元格高亮标红加粗' },
+    { label: '清洗去重', prompt: '清洗选区数据：去除前后及多余空格、统一日期并删除重复行' },
+    { label: '生成柱状图', prompt: '基于选区数据在右侧空白处生成原生 Excel 柱状对比图' },
+    { label: '清除杂乱格式', prompt: '清除选区的背景底色、字体颜色和多余边框样式' },
+  ],
+  word: [
+    { label: '润色精简', prompt: '润色并精简选中段落，保持原意并替换写回文档' },
+    { label: '整理成表格', prompt: '将选中文本要点提取为二维结构化表格并插入 Word' },
+    { label: '添加审阅批注', prompt: '对选中段落给出专业审阅建议并插入 Word 批注' },
+  ],
+  ppt: [
+    { label: '提炼要点', prompt: '把当前幻灯片正文精炼成条理清晰的汇报要点并更新文本框' },
+    { label: '新建总结页', prompt: '基于当前页主题在下一页新建总结幻灯片并写演讲备注' },
+    { label: '写演讲备注', prompt: '为当前幻灯片生成约 120 字口语化演讲稿并写入备注栏' },
+  ],
+  none: [
+    { label: '生成示例指令', prompt: '帮我分析当前办公需求并生成标准化操作方案' },
+  ],
+};
 
 const INJECT_PROMPT_SCRIPT = (promptText: string) => `
 (() => {
@@ -64,34 +87,59 @@ const INJECT_PROMPT_SCRIPT = (promptText: string) => `
 
 const EXTRACT_LAST_REPLY_SCRIPT = `
 (() => {
+  const tableToMarkdown = (tbl) => {
+    const rows = Array.from(tbl.querySelectorAll('tr'));
+    if (rows.length === 0) return '';
+    const matrix = rows.map((tr) =>
+      Array.from(tr.querySelectorAll('th, td')).map((c) =>
+        (c.innerText || '').trim().replace(/\\r?\\n+/g, ' ').replace(/\\|/g, '\\\\|')
+      )
+    ).filter((r) => r.length > 0);
+    if (matrix.length === 0) return '';
+    const cols = Math.max(...matrix.map((r) => r.length));
+    const pad = (r) => Array.from({ length: cols }, (_, i) => r[i] ?? '');
+    const head = '| ' + pad(matrix[0]).join(' | ') + ' |';
+    const sep = '| ' + Array.from({ length: cols }, () => '---').join(' | ') + ' |';
+    const body = matrix.slice(1).map((r) => '| ' + pad(r).join(' | ') + ' |');
+    return [head, sep, ...body].join('\\n');
+  };
+
   const selectors = [
     '.ds-markdown',
+    '[data-testid*="message_text_content"]',
+    '[class*="flow-markdown"]',
+    '[class*="segment-content"]',
+    '[class*="tongyi-markdown"]',
+    '[class*="hyc-content-markdown"]',
+    '[class*="markdown-body"]',
     '[class*="markdown"]',
     '[data-testid*="message"]',
     '[class*="assistant"]',
     '[class*="message-content"]',
     'article',
   ];
-  let bestText = '';
+
   for (const sel of selectors) {
     const nodes = Array.from(document.querySelectorAll(sel))
-      .filter((el) => el.innerText && el.innerText.trim().length > 10);
+      .filter((el) => el.innerText && el.innerText.trim().length > 8);
     if (nodes.length > 0) {
       const last = nodes[nodes.length - 1];
-      // Reconstruct fenced code blocks and tables cleanly if present
-      const codeEls = last.querySelectorAll('pre code');
-      if (codeEls.length > 0) {
-        const lastCode = codeEls[codeEls.length - 1].innerText.trim();
-        if (lastCode.includes('actions') || lastCode.startsWith('{') || lastCode.startsWith('[')) {
-          bestText = lastCode;
-          break;
+      const codeEls = Array.from(last.querySelectorAll('pre code')).reverse();
+      for (const codeEl of codeEls) {
+        const codeTxt = (codeEl.innerText || '').trim();
+        if (codeTxt.includes('"actions"') || codeTxt.startsWith('{') || codeTxt.startsWith('[')) {
+          return codeTxt;
         }
       }
-      bestText = last.innerText.trim();
-      break;
+      const tables = Array.from(last.querySelectorAll('table'));
+      if (tables.length > 0) {
+        const mdTbl = tableToMarkdown(tables[tables.length - 1]);
+        if (mdTbl) return mdTbl;
+      }
+      return last.innerText.trim();
     }
   }
-  return bestText;
+  return '';
 })();
 `;
 
@@ -119,6 +167,8 @@ export function WebAiPanel({
   const [planResults, setPlanResults] = useState<ActionExecuteItemResult[] | undefined>(undefined);
 
   const activeWebview = currentSite ? webviewRefs.current[currentSite.id] : null;
+  const appKey: OfficeAppType = context?.connected ? context.app : 'none';
+  const quickPills = WEB_QUICK_PILLS[appKey] || WEB_QUICK_PILLS.none;
 
   const handleInjectSelectionPrompt = async (customAsk?: string) => {
     const ask = (customAsk ?? instruction).trim() || '请分析我当前选中的数据并给出优化修改建议（附带操作指令）';
@@ -252,11 +302,28 @@ export function WebAiPanel({
       </div>
 
       <div className="webai-bridge-bar">
+        <div className="webai-quick-pills">
+          {quickPills.map((item) => (
+            <button
+              key={item.label}
+              type="button"
+              className="quick-pill"
+              onClick={() => {
+                setInstruction(item.prompt);
+                void handleInjectSelectionPrompt(item.prompt);
+              }}
+              title={item.prompt}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+
         <div className="webai-input-line">
           <input
             type="text"
             className="text-input"
-            placeholder="输入想让免费网页 AI 对当前选区做什么（如：右侧加合计公式 / 标红异常）"
+            placeholder="输入想让免费网页 AI 对当前选区做什么（或直接点上方快捷胶囊）"
             value={instruction}
             onChange={(e) => setInstruction(e.target.value)}
             onKeyDown={(e) => {
@@ -282,7 +349,7 @@ export function WebAiPanel({
             type="button"
             className="mini-btn"
             onClick={() => void handleExtractFromPage()}
-            title="读取当前网页最后一条 AI 回复，解析出变更预览"
+            title="读取当前网页最后一条 AI 回复（支持表格、代码块与文字），解析出变更预览"
           >
             <Sparkles size={12} />
             <span>2. 解析网页回复</span>

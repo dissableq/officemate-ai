@@ -161,6 +161,9 @@ export function getDefaultConfig(): WorkbenchConfig {
       alwaysOnTop: true,
       wideMode: false,
       pollIntervalMs: 450,
+      minimizeToTray: true,
+      autoWideOnWebAi: true,
+      globalShortcut: 'Alt+Shift+O',
     },
   };
 }
@@ -265,6 +268,9 @@ export function loadConfig(): WorkbenchConfig {
           parsed.preferences?.pollIntervalMs === 1200
             ? 450
             : (parsed.preferences?.pollIntervalMs ?? defaults.preferences.pollIntervalMs),
+        minimizeToTray: parsed.preferences?.minimizeToTray ?? defaults.preferences.minimizeToTray,
+        autoWideOnWebAi: parsed.preferences?.autoWideOnWebAi ?? defaults.preferences.autoWideOnWebAi,
+        globalShortcut: parsed.preferences?.globalShortcut ?? defaults.preferences.globalShortcut,
       },
     };
   } catch {

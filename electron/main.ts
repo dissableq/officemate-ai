@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard, ipcMain, screen, shell } from 'electron';
+import { app, BrowserWindow, clipboard, globalShortcut, ipcMain, Menu, nativeImage, screen, shell, Tray } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import type {
@@ -20,11 +20,15 @@ const WIDE_WIDTH = 900;
 const DEFAULT_HEIGHT = 820;
 
 let mainWindow: BrowserWindow | null = null;
+let tray: Tray | null = null;
+let isQuitting = false;
+let hasShownTrayHint = false;
 let bridge = new OfficeBridgeClient();
 let currentConfig: WorkbenchConfig | null = null;
 let pollTimer: NodeJS.Timeout | null = null;
 let pollingInFlight = false;
 let activeTargetApp = 'auto';
+let activeTargetHwnd: number | null = null;
 let lastContextSig = '';
 let lastDockedTargetKey = '';
 let lastDockActionAt = 0;
@@ -138,6 +142,28 @@ function createMainWindow(): void {
     }
   });
 
+  mainWindow.on('close', (event) => {
+    if (
+      !isQuitting &&
+      process.env.WORKBENCH_SMOKE_TEST !== '1' &&
+      getConfigSafe().preferences.minimizeToTray
+    ) {
+      event.preventDefault();
+      mainWindow?.hide();
+      if (tray && !hasShownTrayHint && process.platform === 'win32') {
+        hasShownTrayHint = true;
+        try {
+          tray.displayBalloon({
+            title: '智伴办公已最小化至托盘',
+            content: `按 ${getConfigSafe().preferences.globalShortcut || 'Alt+Shift+O'} 或点击托盘图标可随时唤起`,
+          });
+        } catch {
+          // ignore if OS balloon notifications are disabled
+        }
+      }
+    }
+  });
+
   const devUrl = process.env.VITE_DEV_SERVER_URL;
   if (devUrl) {
     void mainWindow.loadURL(devUrl);
@@ -147,12 +173,111 @@ function createMainWindow(): void {
   }
 }
 
+function showAndFocusWindow(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (!mainWindow.isVisible()) mainWindow.show();
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.focus();
+}
+
+function toggleWindowVisibility(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (mainWindow.isVisible() && mainWindow.isFocused()) {
+    mainWindow.hide();
+  } else {
+    showAndFocusWindow();
+  }
+}
+
+function refreshTrayMenu(): void {
+  if (!tray) return;
+  const cfg = getConfigSafe();
+  const menu = Menu.buildFromTemplate([
+    {
+      label: mainWindow?.isVisible() ? '隐藏工作台' : '显示工作台',
+      click: () => toggleWindowVisibility(),
+    },
+    {
+      label: '立即贴边吸附到 Office',
+      click: async () => {
+        showAndFocusWindow();
+        try {
+          const state = await bridge.request<{ activeWindow: OfficeWindowInfo | null }>('GET', '/api/window');
+          userMovedManually = false;
+          dockToOfficeWindow(state.activeWindow, true);
+        } catch {
+          // ignore
+        }
+      },
+    },
+    {
+      label: '始终置顶',
+      type: 'checkbox',
+      checked: cfg.preferences.alwaysOnTop,
+      click: (item) => {
+        const nextTop = Boolean(item.checked);
+        mainWindow?.setAlwaysOnTop(nextTop);
+        const updated = saveConfig({
+          ...getConfigSafe(),
+          preferences: { ...getConfigSafe().preferences, alwaysOnTop: nextTop },
+        });
+        currentConfig = updated;
+        refreshTrayMenu();
+      },
+    },
+    { type: 'separator' },
+    {
+      label: '彻底退出智伴办公',
+      click: () => {
+        isQuitting = true;
+        app.quit();
+      },
+    },
+  ]);
+  tray.setContextMenu(menu);
+}
+
+function setupTray(): void {
+  if (tray || process.env.WORKBENCH_SMOKE_TEST === '1') return;
+  const iconPath = resolveAppIconPath();
+  if (!iconPath) return;
+  const img = nativeImage.createFromPath(iconPath).resize({ width: 16, height: 16 });
+  tray = new Tray(img);
+  tray.setToolTip(`智伴办公 · OfficeMate AI (${getConfigSafe().preferences.globalShortcut || 'Alt+Shift+O'})`);
+  tray.on('click', () => {
+    toggleWindowVisibility();
+    refreshTrayMenu();
+  });
+  tray.on('double-click', () => {
+    showAndFocusWindow();
+    refreshTrayMenu();
+  });
+  refreshTrayMenu();
+}
+
+function registerGlobalHotkey(): void {
+  if (process.env.WORKBENCH_SMOKE_TEST === '1') return;
+  globalShortcut.unregisterAll();
+  const shortcut = (getConfigSafe().preferences.globalShortcut || 'Alt+Shift+O').trim();
+  if (!shortcut) return;
+  try {
+    globalShortcut.register(shortcut, () => {
+      toggleWindowVisibility();
+      refreshTrayMenu();
+    });
+  } catch {
+    // ignore invalid or conflicting global shortcut
+  }
+}
+
 function computeContextSignature(ctx: OfficeContext): string {
   return JSON.stringify({
     app: ctx.app,
     connected: ctx.connected,
     reason: ctx.reason,
     openApps: ctx.openApps,
+    lockedHwnd: ctx.lockedHwnd,
+    windows: ctx.windows?.map((w) => `${w.hwnd}:${w.title}`),
     undoAvailable: ctx.undoAvailable,
     wb: ctx.workbookName,
     sh: ctx.sheetName,
@@ -174,6 +299,11 @@ function computeContextSignature(ctx: OfficeContext): string {
   });
 }
 
+function buildContextRoute(targetApp: string, targetHwnd: number | null): string {
+  const base = `/api/context?app=${encodeURIComponent(targetApp || 'auto')}`;
+  return targetHwnd ? `${base}&hwnd=${targetHwnd}` : base;
+}
+
 function startContextPolling(): void {
   if (pollTimer) clearInterval(pollTimer);
   const cfg = getConfigSafe();
@@ -185,8 +315,12 @@ function startContextPolling(): void {
     try {
       const ctx = await bridge.request<OfficeContext>(
         'GET',
-        `/api/context?app=${encodeURIComponent(activeTargetApp)}`
+        buildContextRoute(activeTargetApp, activeTargetHwnd)
       );
+      if (activeTargetHwnd !== null && ctx.lockedHwnd === null) {
+        activeTargetHwnd = null;
+        activeTargetApp = 'auto';
+      }
       const sig = computeContextSignature(ctx);
       if (sig !== lastContextSig && mainWindow && !mainWindow.isDestroyed()) {
         lastContextSig = sig;
@@ -201,6 +335,8 @@ function startContextPolling(): void {
         app: 'none',
         connected: false,
         openApps: [],
+        windows: [],
+        lockedHwnd: null,
         activeWindow: null,
         undoAvailable: 0,
         reason: `Office 桥接连接异常：${msg}`,
@@ -262,12 +398,20 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle('office:setTargetApp', (_evt, targetApp = 'auto') => {
     activeTargetApp = targetApp || 'auto';
+    activeTargetHwnd = null;
     lastContextSig = '';
   });
 
-  ipcMain.handle('office:getContext', async (_evt, targetApp = 'auto') => {
+  ipcMain.handle('office:setTargetWindow', (_evt, args: { app?: string; hwnd?: number | null }) => {
+    activeTargetApp = args?.app || 'auto';
+    activeTargetHwnd = typeof args?.hwnd === 'number' ? args.hwnd : null;
+    lastContextSig = '';
+  });
+
+  ipcMain.handle('office:getContext', async (_evt, targetApp = 'auto', targetHwnd?: number | null) => {
     try {
-      const ctx = await bridge.request<OfficeContext>('GET', `/api/context?app=${encodeURIComponent(targetApp)}`);
+      const hwndArg = targetHwnd === undefined ? activeTargetHwnd : targetHwnd;
+      const ctx = await bridge.request<OfficeContext>('GET', buildContextRoute(targetApp, hwndArg));
       lastContextSig = computeContextSignature(ctx);
       return ctx;
     } catch (err) {
@@ -314,6 +458,8 @@ function registerIpcHandlers(): void {
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.setAlwaysOnTop(saved.preferences.alwaysOnTop);
     }
+    registerGlobalHotkey();
+    refreshTrayMenu();
     startContextPolling();
     return saved;
   });
@@ -410,10 +556,7 @@ if (!gotLock) {
   app.quit();
 } else {
   app.on('second-instance', () => {
-    if (mainWindow) {
-      if (mainWindow.isMinimized()) mainWindow.restore();
-      mainWindow.focus();
-    }
+    showAndFocusWindow();
   });
 
   app.on('web-contents-created', (_event, contents) => {
@@ -441,6 +584,8 @@ if (!gotLock) {
   app.whenReady().then(async () => {
     registerIpcHandlers();
     createMainWindow();
+    setupTray();
+    registerGlobalHotkey();
     let pageLoaded = false;
     const onLoadPromise = new Promise<void>((resolve) => {
       if (!mainWindow) {
@@ -478,11 +623,17 @@ if (!gotLock) {
   });
 
   app.on('before-quit', () => {
+    isQuitting = true;
+    globalShortcut.unregisterAll();
     if (pollTimer) clearInterval(pollTimer);
     for (const ctrl of activeStreams.values()) {
       ctrl.abort();
     }
     activeStreams.clear();
+    if (tray) {
+      tray.destroy();
+      tray = null;
+    }
     bridge.stop();
   });
 

@@ -16,6 +16,7 @@ interface TitleBarProps {
   autoDock: boolean;
   alwaysOnTop: boolean;
   wideMode: boolean;
+  minimizeToTray: boolean;
   onToggleDock: () => void;
   onDockNow: () => void;
   onToggleTop: () => void;
@@ -37,6 +38,7 @@ export function TitleBar({
   autoDock,
   alwaysOnTop,
   wideMode,
+  minimizeToTray,
   onToggleDock,
   onDockNow,
   onToggleTop,
@@ -96,7 +98,12 @@ export function TitleBar({
           <Minus size={14} />
         </button>
 
-        <button type="button" className="icon-btn danger" onClick={onClose} title="关闭">
+        <button
+          type="button"
+          className="icon-btn danger"
+          onClick={onClose}
+          title={minimizeToTray ? '最小化到系统托盘（右键托盘可退出，Alt+Shift+O 唤起）' : '关闭'}
+        >
           <X size={14} />
         </button>
       </div>

@@ -830,6 +830,30 @@ button {
   gap: 6px;
 }
 
+.webai-quick-pills {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.quick-pill {
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.quick-pill:hover {
+  background: var(--accent);
+  color: #ffffff;
+}
+
 .webai-input-line {
   display: flex;
   gap: 6px;

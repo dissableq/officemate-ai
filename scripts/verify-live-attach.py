@@ -105,25 +105,22 @@ def main() -> None:
         # 2. Open Excel AFTER launching bridge -> verify auto-connect & live selection updates
         os.startfile(str(xlsx_path))
         ctx_xl = wait_until(
-            lambda: (lambda c: c if c.get("connected") and c.get("app") == "excel" else None)(
-                http_get(port, token, "/api/context?app=auto")
-            )
+            lambda: (
+                lambda c: c
+                if c.get("connected") and c.get("app") == "excel" and c.get("activeWindow")
+                else None
+            )(http_get(port, token, "/api/context?app=auto"))
         )
         assert ctx_xl["workbookName"] == "live_test.xlsx"
+        xl_hwnd = int(ctx_xl["activeWindow"]["hwnd"])
         print("STEP2_EXCEL_AUTO_CONNECTED_OK:", ctx_xl["workbookName"], ctx_xl["selectionAddress"])
 
         # Change Excel selection dynamically and edit a cell -> confirm real-time reflection
-        sys_path_added = False
-        try:
-            import sys
-            sys.path.insert(0, str(root / "python-bridge"))
-            sys_path_added = True
-            from com_attach import attach_excel_by_hwnd, attach_word_by_hwnd, attach_ppt_by_hwnd
-        finally:
-            if sys_path_added:
-                pass
+        import sys
+        sys.path.insert(0, str(root / "python-bridge"))
+        from com_attach import attach_excel_by_hwnd, attach_word_by_hwnd, attach_ppt_by_hwnd
 
-        live_xl = attach_excel_by_hwnd(ctx_xl["activeWindow"]["hwnd"])
+        live_xl = attach_excel_by_hwnd(xl_hwnd)
         live_xl.ActiveSheet.Range("B2:C3").Select()
         live_xl.ActiveSheet.Range("B2").Value = 999
         ctx_xl2 = http_get(port, token, "/api/context?app=auto")
@@ -134,9 +131,11 @@ def main() -> None:
         # 3. Open Word AFTER Excel & bridge -> verify auto-switch + live selection update
         os.startfile(str(docx_path))
         ctx_wd = wait_until(
-            lambda: (lambda c: c if c.get("connected") and c.get("app") == "word" else None)(
-                http_get(port, token, "/api/context?app=auto")
-            )
+            lambda: (
+                lambda c: c
+                if c.get("connected") and c.get("app") == "word" and c.get("activeWindow")
+                else None
+            )(http_get(port, token, "/api/context?app=auto"))
         )
         assert ctx_wd["documentName"] == "live_test.docx"
         live_wd = attach_word_by_hwnd(ctx_wd["activeWindow"]["hwnd"])
@@ -149,9 +148,11 @@ def main() -> None:
         # 4. Open PowerPoint AFTER Word -> verify auto-switch + slide switch + shape selection
         os.startfile(str(pptx_path))
         ctx_pp = wait_until(
-            lambda: (lambda c: c if c.get("connected") and c.get("app") == "ppt" else None)(
-                http_get(port, token, "/api/context?app=auto")
-            )
+            lambda: (
+                lambda c: c
+                if c.get("connected") and c.get("app") == "ppt" and c.get("activeWindow")
+                else None
+            )(http_get(port, token, "/api/context?app=auto"))
         )
         assert ctx_pp["presentationName"] == "live_test.pptx"
         live_pp = attach_ppt_by_hwnd(ctx_pp["activeWindow"]["hwnd"])
@@ -161,6 +162,15 @@ def main() -> None:
         assert ctx_pp2["currentSlideIndex"] == 2
         assert "第二页关键结论内容" in ctx_pp2["selectedText"]
         print("STEP5_PPT_LIVE_SLIDE_AND_SHAPE_OK:", ctx_pp2["currentSlideIndex"], repr(ctx_pp2["selectedText"]))
+
+        # 5. Verify multi-document hwnd locking switches back to Excel while Word & PPT stay open
+        ctx_locked = http_get(port, token, f"/api/context?app=excel&hwnd={xl_hwnd}")
+        assert ctx_locked["connected"] is True
+        assert ctx_locked["app"] == "excel"
+        assert ctx_locked["lockedHwnd"] == xl_hwnd
+        assert ctx_locked["workbookName"] == "live_test.xlsx"
+        assert len(ctx_locked.get("windows") or []) >= 2
+        print("STEP6_MULTI_WINDOW_LOCK_OK: windows=", len(ctx_locked["windows"]), "locked=", ctx_locked["lockedHwnd"])
 
         print("ALL_LIVE_ATTACH_TESTS_PASSED")
     finally:

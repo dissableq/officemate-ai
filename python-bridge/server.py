@@ -4,7 +4,7 @@ import argparse
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import sys
-from typing import Any
+from typing import Any, Optional
 from urllib.parse import parse_qs, urlparse
 import pythoncom
 
@@ -21,13 +21,35 @@ from ppt_ops import get_ppt_context, set_preferred_ppt_hwnd
 from word_ops import get_word_context, set_preferred_word_hwnd
 
 
-def _read_context(target_app: str) -> dict[str, Any]:
+def _read_context(target_app: str, target_hwnd: Optional[int] = None) -> dict[str, Any]:
     win_state = get_active_office_state()
     open_apps: list[str] = win_state.get("openApps") or []
     active_win = win_state.get("activeWindow")
     window_by_app: dict[str, dict[str, Any]] = win_state.get("windowByApp") or {}
+    raw_windows: list[dict[str, Any]] = win_state.get("windows") or []
+    windows_summary = [
+        {
+            "hwnd": int(w["hwnd"]),
+            "app": w["app"],
+            "title": str(w.get("title") or ""),
+            "minimized": bool(w.get("minimized", False)),
+        }
+        for w in raw_windows
+    ]
 
+    locked_hwnd: Optional[int] = None
     chosen = target_app
+    chosen_win_override: Optional[dict[str, Any]] = None
+
+    if target_hwnd is not None:
+        for w in raw_windows:
+            if int(w["hwnd"]) == target_hwnd:
+                chosen = str(w["app"])
+                active_win = w
+                chosen_win_override = w
+                locked_hwnd = target_hwnd
+                break
+
     if chosen == "auto":
         if active_win and active_win.get("app"):
             chosen = str(active_win["app"])
@@ -53,6 +75,8 @@ def _read_context(target_app: str) -> dict[str, Any]:
         "app": chosen,
         "connected": False,
         "openApps": open_apps,
+        "windows": windows_summary,
+        "lockedHwnd": locked_hwnd,
         "activeWindow": active_win,
         "undoAvailable": get_undo_count(),
     }
@@ -61,7 +85,7 @@ def _read_context(target_app: str) -> dict[str, Any]:
         context["reason"] = "暂未检测到打开的 Excel、Word 或 PowerPoint 窗口。"
         return context
 
-    chosen_win = window_by_app.get(chosen)
+    chosen_win = chosen_win_override or window_by_app.get(chosen)
     chosen_hwnd = int(chosen_win["hwnd"]) if chosen_win and chosen_win.get("hwnd") else None
 
     try:
@@ -85,6 +109,8 @@ def _read_context(target_app: str) -> dict[str, Any]:
         context["reason"] = f"读取上下文出错: {err}"
 
     context["openApps"] = open_apps
+    context["windows"] = windows_summary
+    context["lockedHwnd"] = locked_hwnd
     context["activeWindow"] = active_win
     context["undoAvailable"] = get_undo_count()
     return context
@@ -146,7 +172,9 @@ class BridgeHandler(BaseHTTPRequestHandler):
         if parsed.path == "/api/context":
             qs = parse_qs(parsed.query)
             app_param = (qs.get("app") or ["auto"])[0]
-            self._send_json(200, _read_context(app_param))
+            hwnd_raw = (qs.get("hwnd") or [""])[0].strip()
+            target_hwnd = int(hwnd_raw) if hwnd_raw.isdigit() else None
+            self._send_json(200, _read_context(app_param, target_hwnd))
             return
 
         self._send_json(404, {"ok": False, "error": f"Not found: {parsed.path}"})

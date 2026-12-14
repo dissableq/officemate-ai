@@ -54,6 +54,10 @@ def _describe_single_action(action: dict[str, Any]) -> dict[str, Any]:
         detail = title or f"新建工作表「{params.get('name', 'AI分析表')}」"
     elif atype == "excel.create_chart":
         detail = title or f"基于 {range_label} 生成图表「{params.get('title', '数据分析')}」"
+    elif atype == "excel.clear_formatting":
+        detail = title or f"清除 {range_label} 的背景色、字体颜色与边框格式"
+    elif atype == "excel.auto_sum":
+        detail = title or f"为 {range_label} 自动生成动态 SUM 合计公式"
     elif atype in ("excel.insert_rows_cols", "excel.delete_rows_cols"):
         op_word = "插入" if "insert" in atype else "删除"
         target_word = "列" if params.get("target") == "column" else "行"

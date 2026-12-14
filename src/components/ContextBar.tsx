@@ -1,13 +1,14 @@
 import { useState } from 'react';
-import { ChevronDown, ChevronUp, FileSpreadsheet, RefreshCw } from 'lucide-react';
+import { ChevronDown, ChevronUp, Copy, FileSpreadsheet, RefreshCw } from 'lucide-react';
 import type { OfficeContext } from '../types';
 
 interface ContextBarProps {
   context: OfficeContext | null;
-  targetAppFilter: string;
-  onChangeTargetApp: (app: string) => void;
+  targetWindowValue: string;
+  onChangeTargetWindow: (val: string) => void;
   onRefresh: () => void;
   onOpenDemoExcel: () => void;
+  onNotify: (msg: string) => void;
 }
 
 function colLetter(idx: number): string {
@@ -21,17 +22,64 @@ function colLetter(idx: number): string {
   return res;
 }
 
+function cleanWindowTitle(title: string): string {
+  return title
+    .replace(/\s*-\s*(Microsoft\s+)?(Excel|Word|PowerPoint)$/i, '')
+    .trim();
+}
+
+function buildCopyText(ctx: OfficeContext): string {
+  if (ctx.app === 'excel') {
+    const vals = ctx.values || [];
+    if (vals.length === 1 && (vals[0]?.length || 0) === 1) {
+      return vals[0][0] === null || vals[0][0] === undefined ? '' : String(vals[0][0]);
+    }
+    if (vals.length === 0) return '';
+    const cols = Math.max(...vals.map((r) => r.length));
+    const padRow = (r: unknown[]) =>
+      Array.from({ length: cols }, (_, i) => {
+        const cell = r[i];
+        return cell === null || cell === undefined ? '' : String(cell).replace(/\|/g, '\\|');
+      });
+    const header = `| ${padRow(vals[0]).join(' | ')} |`;
+    const sep = `| ${Array.from({ length: cols }, () => '---').join(' | ')} |`;
+    const body = vals.slice(1).map((r) => `| ${padRow(r).join(' | ')} |`);
+    return [header, sep, ...body].join('\n');
+  }
+  if (ctx.app === 'word') {
+    return (ctx.selectionText || ctx.currentParagraphText || ctx.cursorContext || '').trim();
+  }
+  if (ctx.app === 'ppt') {
+    if (ctx.selectedText?.trim()) return ctx.selectedText.trim();
+    const lines = (ctx.shapes || []).map((s) => s.text.trim()).filter(Boolean);
+    return lines.join('\n\n');
+  }
+  return '';
+}
+
 export function ContextBar({
   context,
-  targetAppFilter,
-  onChangeTargetApp,
+  targetWindowValue,
+  onChangeTargetWindow,
   onRefresh,
   onOpenDemoExcel,
+  onNotify,
 }: ContextBarProps) {
   const [expanded, setExpanded] = useState(true);
 
-  const openApps = context?.openApps || [];
+  const windows = context?.windows || [];
   const connected = Boolean(context?.connected);
+
+  const handleCopySelection = async () => {
+    if (!context || !connected) return;
+    const text = buildCopyText(context);
+    if (!text) {
+      onNotify('当前选区内容为空，暂无可复制内容');
+      return;
+    }
+    await window.workbenchAPI.writeClipboardText(text);
+    onNotify(context.app === 'excel' ? '已将选区复制为 Markdown 表格' : '已复制当前选区内容');
+  };
 
   const renderSummary = () => {
     if (!context || !connected) {
@@ -100,19 +148,23 @@ export function ContextBar({
         <div className="context-summary">{renderSummary()}</div>
 
         <div className="context-controls">
-          {openApps.length > 1 && (
+          {(windows.length >= 2 || targetWindowValue !== 'auto') && (
             <select
               className="mini-btn"
-              value={targetAppFilter}
-              onChange={(e) => onChangeTargetApp(e.target.value)}
-              title="切换当前操控的 Office 应用"
+              style={{ maxWidth: '150px' }}
+              value={targetWindowValue}
+              onChange={(e) => onChangeTargetWindow(e.target.value)}
+              title="多文档并开时可手动锁定具体文档窗口，或选自动跟随"
             >
-              <option value="auto">自动跟随</option>
-              {openApps.map((a) => (
-                <option key={a} value={a}>
-                  {a.toUpperCase()}
-                </option>
-              ))}
+              <option value="auto">自动跟随文档</option>
+              {windows.map((w) => {
+                const shortTitle = cleanWindowTitle(w.title) || `${w.app.toUpperCase()} 窗口`;
+                return (
+                  <option key={w.hwnd} value={`${w.app}:${w.hwnd}`}>
+                    [{w.app.toUpperCase()}] {shortTitle}
+                  </option>
+                );
+              })}
             </select>
           )}
 
@@ -125,6 +177,17 @@ export function ContextBar({
             >
               <FileSpreadsheet size={12} />
               <span>打开示例 Excel</span>
+            </button>
+          )}
+
+          {connected && (
+            <button
+              type="button"
+              className="mini-btn"
+              onClick={() => void handleCopySelection()}
+              title="复制当前选区（Excel 自动转为 Markdown 表格）"
+            >
+              <Copy size={12} />
             </button>
           )}
 
