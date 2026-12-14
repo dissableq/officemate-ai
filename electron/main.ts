@@ -23,6 +23,9 @@ let mainWindow: BrowserWindow | null = null;
 let bridge = new OfficeBridgeClient();
 let currentConfig: WorkbenchConfig | null = null;
 let pollTimer: NodeJS.Timeout | null = null;
+let pollingInFlight = false;
+let activeTargetApp = 'auto';
+let lastContextSig = '';
 let lastDockedTargetKey = '';
 let lastDockActionAt = 0;
 let userMovedManually = false;
@@ -144,23 +147,71 @@ function createMainWindow(): void {
   }
 }
 
+function computeContextSignature(ctx: OfficeContext): string {
+  return JSON.stringify({
+    app: ctx.app,
+    connected: ctx.connected,
+    reason: ctx.reason,
+    openApps: ctx.openApps,
+    undoAvailable: ctx.undoAvailable,
+    wb: ctx.workbookName,
+    sh: ctx.sheetName,
+    addr: ctx.selectionAddress,
+    eff: ctx.effectiveAddress,
+    vals: ctx.values?.slice(0, 8),
+    fmls: ctx.formulas?.slice(0, 8),
+    doc: ctx.documentName,
+    ws: ctx.selectionStart,
+    we: ctx.selectionEnd,
+    wt: ctx.selectionText?.slice(0, 200),
+    wp: ctx.currentParagraphText?.slice(0, 200),
+    ppt: ctx.presentationName,
+    slide: ctx.currentSlideIndex,
+    sc: ctx.slideCount,
+    shIdx: ctx.selectedShapeIndex,
+    pt: ctx.selectedText?.slice(0, 200),
+    shapes: ctx.shapes?.map((s) => `${s.index}:${s.text.slice(0, 40)}`),
+  });
+}
+
 function startContextPolling(): void {
   if (pollTimer) clearInterval(pollTimer);
   const cfg = getConfigSafe();
-  const interval = Math.max(700, Math.min(5000, cfg.preferences.pollIntervalMs || 1200));
+  const interval = Math.max(300, Math.min(3000, cfg.preferences.pollIntervalMs || 450));
 
   pollTimer = setInterval(async () => {
-    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (!mainWindow || mainWindow.isDestroyed() || pollingInFlight) return;
+    pollingInFlight = true;
     try {
-      const ctx = await bridge.request<OfficeContext>('GET', '/api/context?app=auto');
-      if (mainWindow && !mainWindow.isDestroyed()) {
+      const ctx = await bridge.request<OfficeContext>(
+        'GET',
+        `/api/context?app=${encodeURIComponent(activeTargetApp)}`
+      );
+      const sig = computeContextSignature(ctx);
+      if (sig !== lastContextSig && mainWindow && !mainWindow.isDestroyed()) {
+        lastContextSig = sig;
         mainWindow.webContents.send('office:contextUpdate', ctx);
       }
       if (getConfigSafe().preferences.autoDock && ctx.activeWindow) {
         dockToOfficeWindow(ctx.activeWindow, false);
       }
-    } catch {
-      // ignore transient bridge warmup polls
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const errCtx: OfficeContext = {
+        app: 'none',
+        connected: false,
+        openApps: [],
+        activeWindow: null,
+        undoAvailable: 0,
+        reason: `Office 桥接连接异常：${msg}`,
+      };
+      const sig = computeContextSignature(errCtx);
+      if (sig !== lastContextSig && mainWindow && !mainWindow.isDestroyed()) {
+        lastContextSig = sig;
+        mainWindow.webContents.send('office:contextUpdate', errCtx);
+      }
+    } finally {
+      pollingInFlight = false;
     }
   }, interval);
 }
@@ -209,9 +260,16 @@ function registerIpcHandlers(): void {
     }
   });
 
+  ipcMain.handle('office:setTargetApp', (_evt, targetApp = 'auto') => {
+    activeTargetApp = targetApp || 'auto';
+    lastContextSig = '';
+  });
+
   ipcMain.handle('office:getContext', async (_evt, targetApp = 'auto') => {
     try {
-      return await bridge.request<OfficeContext>('GET', `/api/context?app=${encodeURIComponent(targetApp)}`);
+      const ctx = await bridge.request<OfficeContext>('GET', `/api/context?app=${encodeURIComponent(targetApp)}`);
+      lastContextSig = computeContextSignature(ctx);
+      return ctx;
     } catch (err) {
       return {
         app: 'none',

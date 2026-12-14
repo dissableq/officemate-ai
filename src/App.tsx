@@ -31,12 +31,10 @@ export function App() {
     })();
 
     const unsub = window.workbenchAPI.onContextUpdate((ctx) => {
-      if (targetAppFilter === 'auto') {
-        setContext(ctx);
-      }
+      setContext(ctx);
     });
     return unsub;
-  }, [targetAppFilter]);
+  }, []);
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -145,7 +143,7 @@ export function App() {
         targetAppFilter={targetAppFilter}
         onChangeTargetApp={(appVal) => {
           setTargetAppFilter(appVal);
-          void refreshContext(appVal);
+          void window.workbenchAPI.setTargetApp(appVal).then(() => refreshContext(appVal));
         }}
         onRefresh={() => void refreshContext()}
         onOpenDemoExcel={() => void handleOpenDemoExcel()}

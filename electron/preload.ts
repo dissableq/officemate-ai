@@ -16,6 +16,7 @@ const api: WorkbenchAPI = {
   dockToOfficeNow: () => ipcRenderer.invoke('window:dockNow'),
 
   getOfficeContext: (app) => ipcRenderer.invoke('office:getContext', app),
+  setTargetApp: (app) => ipcRenderer.invoke('office:setTargetApp', app),
   previewActions: (actions: OfficeAction[]) => ipcRenderer.invoke('office:previewActions', actions),
   executeActions: (actions: OfficeAction[]) => ipcRenderer.invoke('office:executeActions', actions),
   undoLastAction: () => ipcRenderer.invoke('office:undoLast'),

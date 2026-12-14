@@ -1,6 +1,6 @@
 {
   "name": "officemate-ai",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": false,
   "productName": "OfficeMate AI",
   "description": "智伴办公 · OfficeMate AI — 接入 Word / Excel / PowerPoint 的桌面 AI 工作台，支持选定单元格直操、自定义多模型与国内免费网页 AI 联动",

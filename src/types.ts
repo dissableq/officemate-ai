@@ -58,6 +58,7 @@ export interface OfficeContext {
   selectionStart?: number;
   selectionEnd?: number;
   paragraphCount?: number;
+  currentParagraphText?: string;
   cursorContext?: string;
 
   // PPT fields
@@ -67,6 +68,8 @@ export interface OfficeContext {
   slideTitle?: string;
   shapes?: PptShapeInfo[];
   selectedText?: string;
+  selectedShapeIndex?: number | null;
+  selectedShapeName?: string;
   notes?: string;
 }
 
@@ -191,6 +194,7 @@ export interface WorkbenchAPI {
 
   // Office bridge
   getOfficeContext: (app?: string) => Promise<OfficeContext>;
+  setTargetApp: (app: string) => Promise<void>;
   previewActions: (actions: OfficeAction[]) => Promise<{ ok: boolean; count: number; items: ActionPreviewItem[]; undoAvailable: number }>;
   executeActions: (actions: OfficeAction[]) => Promise<ActionExecuteResponse>;
   undoLastAction: () => Promise<UndoResponse>;

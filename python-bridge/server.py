@@ -9,16 +9,23 @@ from urllib.parse import parse_qs, urlparse
 import pythoncom
 
 from action_executor import get_undo_count, preview_actions, execute_actions, undo_last_batch
-from excel_ops import OfficeBridgeError, get_excel_context, open_demo_excel_workbook
+from com_attach import attach_excel_by_hwnd, attach_ppt_by_hwnd, attach_word_by_hwnd
+from excel_ops import (
+    OfficeBridgeError,
+    get_excel_context,
+    open_demo_excel_workbook,
+    set_preferred_excel_hwnd,
+)
 from office_detector import get_active_office_state
-from ppt_ops import get_ppt_context
-from word_ops import get_word_context
+from ppt_ops import get_ppt_context, set_preferred_ppt_hwnd
+from word_ops import get_word_context, set_preferred_word_hwnd
 
 
 def _read_context(target_app: str) -> dict[str, Any]:
     win_state = get_active_office_state()
     open_apps: list[str] = win_state.get("openApps") or []
     active_win = win_state.get("activeWindow")
+    window_by_app: dict[str, dict[str, Any]] = win_state.get("windowByApp") or {}
 
     chosen = target_app
     if chosen == "auto":
@@ -27,7 +34,20 @@ def _read_context(target_app: str) -> dict[str, Any]:
         elif open_apps:
             chosen = open_apps[0]
         else:
-            chosen = "none"
+            # Fallback COM probe in case a window was briefly transitioning or non-standard
+            xl = attach_excel_by_hwnd()
+            if xl is not None and getattr(xl, "ActiveWorkbook", None) is not None:
+                chosen = "excel"
+            else:
+                wd = attach_word_by_hwnd()
+                if wd is not None and int(wd.Documents.Count) > 0:
+                    chosen = "word"
+                else:
+                    pp = attach_ppt_by_hwnd()
+                    if pp is not None and int(pp.Presentations.Count) > 0:
+                        chosen = "ppt"
+                    else:
+                        chosen = "none"
 
     context: dict[str, Any] = {
         "app": chosen,
@@ -41,12 +61,18 @@ def _read_context(target_app: str) -> dict[str, Any]:
         context["reason"] = "暂未检测到打开的 Excel、Word 或 PowerPoint 窗口。"
         return context
 
+    chosen_win = window_by_app.get(chosen)
+    chosen_hwnd = int(chosen_win["hwnd"]) if chosen_win and chosen_win.get("hwnd") else None
+
     try:
         if chosen == "excel":
+            set_preferred_excel_hwnd(chosen_hwnd)
             ctx = get_excel_context()
         elif chosen == "word":
+            set_preferred_word_hwnd(chosen_hwnd)
             ctx = get_word_context()
         elif chosen == "ppt":
+            set_preferred_ppt_hwnd(chosen_hwnd)
             ctx = get_ppt_context()
         else:
             ctx = {"app": chosen, "connected": False, "reason": f"未知应用: {chosen}"}

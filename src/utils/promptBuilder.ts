@@ -75,6 +75,7 @@ export function serializeOfficeContext(ctx: OfficeContext | null): string {
       `- 文档名：${ctx.documentName || '未命名'}（共 ${ctx.paragraphCount || 0} 段）`,
       `- 是否选中文本：${ctx.hasSelection ? '是' : '否（仅光标定位）'}`,
       `- 选中文本：\n"""\n${(ctx.selectionText || '').slice(0, 2000)}\n"""`,
+      `- 光标所在段落：${(ctx.currentParagraphText || '').slice(0, 600)}`,
       `- 光标附近上下文：\n"""\n${(ctx.cursorContext || '').slice(0, 1200)}\n"""`,
     ].join('\n');
   }
@@ -87,6 +88,7 @@ export function serializeOfficeContext(ctx: OfficeContext | null): string {
       `【当前 Office 环境：Microsoft PowerPoint】`,
       `- 演示文稿：${ctx.presentationName || '未命名'}（共 ${ctx.slideCount || 0} 页，当前第 ${ctx.currentSlideIndex || 1} 页）`,
       `- 当前页标题：${ctx.slideTitle || '无'}`,
+      `- 当前选中形状：${ctx.selectedShapeIndex ? `#${ctx.selectedShapeIndex} (${ctx.selectedShapeName})` : '无'}`,
       `- 当前选中文本：${ctx.selectedText || '无'}`,
       `- 当前页文本框列表：\n${shapesText || '  无文本框'}`,
       `- 演讲者备注：${ctx.notes || '无'}`,

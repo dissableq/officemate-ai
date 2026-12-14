@@ -1,24 +1,31 @@
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Optional
 import pywintypes
 import win32com.client
 
+from com_attach import attach_ppt_by_hwnd
 from excel_ops import OfficeBridgeError, wrap_com_error
 
 
 PP_LAYOUT_TEXT = 2  # ppLayoutText (Title and Content)
+_preferred_ppt_hwnd: Optional[int] = None
+
+
+def set_preferred_ppt_hwnd(hwnd: Optional[int]) -> None:
+    global _preferred_ppt_hwnd
+    _preferred_ppt_hwnd = hwnd
 
 
 def get_ppt_app(allow_create: bool = False) -> Any:
-    try:
-        return win32com.client.GetActiveObject("PowerPoint.Application")
-    except pywintypes.com_error as err:
-        if allow_create:
-            app = win32com.client.DispatchEx("PowerPoint.Application")
-            app.Visible = 1
-            return app
-        raise OfficeBridgeError("未检测到正在运行的 PowerPoint 实例，请先打开一个演示文稿。") from err
+    app = attach_ppt_by_hwnd(_preferred_ppt_hwnd)
+    if app is not None:
+        return app
+    if allow_create:
+        app = win32com.client.DispatchEx("PowerPoint.Application")
+        app.Visible = 1
+        return app
+    raise OfficeBridgeError("未检测到正在运行的 PowerPoint 实例，请先打开一个演示文稿。")
 
 
 def _get_active_presentation(ppt: Any) -> Any:
@@ -120,14 +127,34 @@ def get_ppt_context(app: Any = None) -> dict[str, Any]:
                 )
 
         selected_text = ""
+        selected_shape_index: Optional[int] = None
+        selected_shape_name = ""
         try:
             sel = ppt.ActiveWindow.Selection
-            if int(sel.Type) == 3:  # ppSelectionText
+            sel_type = int(sel.Type)
+            if sel_type == 3:  # ppSelectionText
                 selected_text = str(sel.TextRange.Text or "").replace("\r", "\n")
-            elif int(sel.Type) == 2 and int(sel.ShapeRange.Count) >= 1:
-                first_shp = sel.ShapeRange(1)
-                if getattr(first_shp, "HasTextFrame", 0):
-                    selected_text = str(first_shp.TextFrame.TextRange.Text or "").replace("\r", "\n")
+                try:
+                    if int(sel.ShapeRange.Count) >= 1:
+                        selected_shape_name = str(sel.ShapeRange(1).Name)
+                except Exception:
+                    pass
+            elif sel_type == 2 and int(sel.ShapeRange.Count) >= 1:  # ppSelectionShapes
+                texts: list[str] = []
+                selected_shape_name = str(sel.ShapeRange(1).Name)
+                for s_i in range(1, int(sel.ShapeRange.Count) + 1):
+                    shp = sel.ShapeRange(s_i)
+                    if getattr(shp, "HasTextFrame", 0):
+                        txt = str(shp.TextFrame.TextRange.Text or "").replace("\r", "\n").strip()
+                        if txt:
+                            texts.append(txt)
+                selected_text = "\n".join(texts)
+
+            if selected_shape_name:
+                for info in shapes_info:
+                    if info["name"] == selected_shape_name:
+                        selected_shape_index = int(info["index"])
+                        break
         except Exception:
             selected_text = ""
 
@@ -140,6 +167,8 @@ def get_ppt_context(app: Any = None) -> dict[str, Any]:
             "slideTitle": slide_title,
             "shapes": shapes_info,
             "selectedText": selected_text,
+            "selectedShapeIndex": selected_shape_index,
+            "selectedShapeName": selected_shape_name,
             "notes": _get_notes_text(slide),
         }
     except Exception as err:

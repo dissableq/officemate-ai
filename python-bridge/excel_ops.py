@@ -7,6 +7,8 @@ from typing import Any, Optional
 import pywintypes
 import win32com.client
 
+from com_attach import attach_excel_by_hwnd
+
 
 MAX_CONTEXT_ROWS = 200
 MAX_CONTEXT_COLS = 30
@@ -74,15 +76,27 @@ def wrap_com_error(err: Exception, app_name: str = "Excel") -> OfficeBridgeError
     return OfficeBridgeError(f"{app_name} 操作失败: {err}")
 
 
+_preferred_excel_hwnd: Optional[int] = None
+
+
+def set_preferred_excel_hwnd(hwnd: Optional[int]) -> None:
+    global _preferred_excel_hwnd
+    _preferred_excel_hwnd = hwnd
+
+
 def get_excel_app(allow_create: bool = False) -> Any:
-    try:
-        return win32com.client.GetActiveObject("Excel.Application")
-    except pywintypes.com_error as err:
-        if allow_create:
-            app = win32com.client.DispatchEx("Excel.Application")
-            app.Visible = True
-            return app
-        raise OfficeBridgeError("未检测到正在运行的 Excel 实例，请先打开一个工作簿。") from err
+    app = attach_excel_by_hwnd(_preferred_excel_hwnd)
+    if app is not None:
+        return app
+    if allow_create:
+        app = win32com.client.DispatchEx("Excel.Application")
+        app.Visible = True
+        try:
+            app.UserControl = True
+        except Exception:
+            pass
+        return app
+    raise OfficeBridgeError("未检测到正在运行的 Excel 实例，请先打开一个工作簿。")
 
 
 def hex_to_bgr_int(color: str) -> int:
@@ -948,6 +962,10 @@ def open_demo_excel_workbook() -> dict[str, Any]:
             xl = get_excel_app(allow_create=True)
 
         xl.Visible = True
+        try:
+            xl.UserControl = True
+        except Exception:
+            pass
         wb = xl.Workbooks.Add()
         ws = wb.ActiveSheet
         ws.Name = "季度销售明细"

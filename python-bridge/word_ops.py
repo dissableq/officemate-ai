@@ -1,10 +1,19 @@
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Optional
 import pywintypes
 import win32com.client
 
+from com_attach import attach_word_by_hwnd
 from excel_ops import OfficeBridgeError, hex_to_bgr_int, wrap_com_error
+
+
+_preferred_word_hwnd: Optional[int] = None
+
+
+def set_preferred_word_hwnd(hwnd: Optional[int]) -> None:
+    global _preferred_word_hwnd
+    _preferred_word_hwnd = hwnd
 
 
 WD_ALIGN_MAP = {
@@ -22,14 +31,14 @@ WD_STYLE_MAP = {
 
 
 def get_word_app(allow_create: bool = False) -> Any:
-    try:
-        return win32com.client.GetActiveObject("Word.Application")
-    except pywintypes.com_error as err:
-        if allow_create:
-            app = win32com.client.DispatchEx("Word.Application")
-            app.Visible = True
-            return app
-        raise OfficeBridgeError("未检测到正在运行的 Word 实例，请先打开一个文档。") from err
+    app = attach_word_by_hwnd(_preferred_word_hwnd)
+    if app is not None:
+        return app
+    if allow_create:
+        app = win32com.client.DispatchEx("Word.Application")
+        app.Visible = True
+        return app
+    raise OfficeBridgeError("未检测到正在运行的 Word 实例，请先打开一个文档。")
 
 
 def get_word_context(app: Any = None) -> dict[str, Any]:
@@ -43,9 +52,19 @@ def get_word_context(app: Any = None) -> dict[str, Any]:
             }
         doc = wd.ActiveDocument
         sel = wd.Selection
-        sel_text = str(sel.Text or "").replace("\r", "\n")
         sel_start = int(sel.Start)
         sel_end = int(sel.End)
+        has_selection = sel_end > sel_start
+        sel_text = str(sel.Text or "").replace("\r", "\n") if has_selection else ""
+
+        current_paragraph_text = ""
+        try:
+            if int(sel.Paragraphs.Count) >= 1:
+                current_paragraph_text = (
+                    str(sel.Paragraphs(1).Range.Text or "").replace("\r", "").replace("\x07", "").strip()[:600]
+                )
+        except Exception:
+            current_paragraph_text = ""
 
         # Grab nearby context around cursor
         ctx_start = max(0, sel_start - 300)
@@ -54,17 +73,18 @@ def get_word_context(app: Any = None) -> dict[str, Any]:
         try:
             cursor_context = str(doc.Range(ctx_start, ctx_end).Text or "").replace("\r", "\n")
         except Exception:
-            cursor_context = sel_text
+            cursor_context = sel_text or current_paragraph_text
 
         return {
             "app": "word",
             "connected": True,
             "documentName": str(doc.Name),
             "selectionText": sel_text,
-            "hasSelection": sel_end > sel_start,
+            "hasSelection": has_selection,
             "selectionStart": sel_start,
             "selectionEnd": sel_end,
             "paragraphCount": int(doc.Paragraphs.Count),
+            "currentParagraphText": current_paragraph_text,
             "cursorContext": cursor_context[:1500],
         }
     except Exception as err:

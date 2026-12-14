@@ -160,7 +160,7 @@ export function getDefaultConfig(): WorkbenchConfig {
       autoDock: true,
       alwaysOnTop: true,
       wideMode: false,
-      pollIntervalMs: 1200,
+      pollIntervalMs: 450,
     },
   };
 }
@@ -261,6 +261,10 @@ export function loadConfig(): WorkbenchConfig {
       preferences: {
         ...defaults.preferences,
         ...(parsed.preferences || {}),
+        pollIntervalMs:
+          parsed.preferences?.pollIntervalMs === 1200
+            ? 450
+            : (parsed.preferences?.pollIntervalMs ?? defaults.preferences.pollIntervalMs),
       },
     };
   } catch {
