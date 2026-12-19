@@ -1,6 +1,6 @@
 import { useState } from 'react';
-import { ChevronDown, ChevronUp, Copy, FileSpreadsheet, RefreshCw } from 'lucide-react';
-import type { OfficeContext } from '../types';
+import { ChevronDown, ChevronUp, Copy, FileSpreadsheet, RefreshCw, Wand2 } from 'lucide-react';
+import type { OfficeAction, OfficeAppType, OfficeContext } from '../types';
 
 interface ContextBarProps {
   context: OfficeContext | null;
@@ -8,8 +8,136 @@ interface ContextBarProps {
   onChangeTargetWindow: (val: string) => void;
   onRefresh: () => void;
   onOpenDemoExcel: () => void;
+  onQuickAction?: (actions: OfficeAction[], label: string) => Promise<void>;
   onNotify: (msg: string) => void;
 }
+
+const INSTANT_ACTIONS: Record<OfficeAppType, Array<{ label: string; desc: string; actions: OfficeAction[] }>> = {
+  excel: [
+    {
+      label: '商务美化整表',
+      desc: '免等待 AI，直接统一字体、深蓝表头、斑马纹、边框、冻结首行与自动列宽（可撤销）',
+      actions: [
+        {
+          type: 'excel.format_sheet',
+          title: '商务美化整表',
+          params: { target: 'USED_RANGE', style: 'business', freezeHeader: true, autoFilter: true, autoFit: true },
+        },
+      ],
+    },
+    {
+      label: '横向一页宽打印',
+      desc: '免等待 AI，直接配置横向纸张、所有列适应一页宽、窄边距与打印表头',
+      actions: [
+        {
+          type: 'excel.page_setup',
+          title: '横向一页宽打印排版',
+          params: {
+            orientation: 'landscape',
+            fitToPageWide: true,
+            margins: 'narrow',
+            centerHorizontally: true,
+            gridlines: true,
+            repeatHeaderRows: true,
+          },
+        },
+      ],
+    },
+    {
+      label: '智能去重',
+      desc: '按当前已用数据区域快速清除完全重复的数据行（可撤销）',
+      actions: [
+        {
+          type: 'excel.remove_duplicates',
+          title: '整表去重',
+          params: { target: 'USED_RANGE', hasHeaders: true },
+        },
+      ],
+    },
+    {
+      label: '公式报错诊断',
+      desc: '扫描整张工作表中的 #REF! / #DIV/0! / #N/A / #VALUE! 等错误并定位公式',
+      actions: [
+        {
+          type: 'excel.diagnose_formulas',
+          title: '公式报错诊断',
+          params: {},
+        },
+      ],
+    },
+  ],
+  word: [
+    {
+      label: '商务一键排版',
+      desc: '免等待 AI，直接按商务规范统一标题层级、正文行距、页边距、页码与表格样式（可撤销）',
+      actions: [
+        {
+          type: 'word.auto_typeset',
+          title: '商务一键排版',
+          params: { preset: 'business', addPageNumbers: true, formatTables: true },
+        },
+      ],
+    },
+    {
+      label: '公文/学术排版',
+      desc: '免等待 AI，按宋体小四、1.5 倍行距、首行缩进 2 字符与两端对齐规范排版（可撤销）',
+      actions: [
+        {
+          type: 'word.auto_typeset',
+          title: '公文/学术规范排版',
+          params: { preset: 'academic', addPageNumbers: true, formatTables: true },
+        },
+      ],
+    },
+    {
+      label: '美化全文表格',
+      desc: '统一美化文档中所有表格为深色表头 + 斑马纹并自适应窗口列宽',
+      actions: [
+        {
+          type: 'word.format_tables',
+          title: '美化全文表格',
+          params: { style: 'business', autoFit: true },
+        },
+      ],
+    },
+    {
+      label: '开启修订模式',
+      desc: '开启 Word 修订留痕（Track Changes），方便修改合同/公文时逐条核对',
+      actions: [
+        {
+          type: 'word.set_track_changes',
+          title: '开启修订留痕',
+          params: { enabled: true },
+        },
+      ],
+    },
+  ],
+  ppt: [
+    {
+      label: '全套商务蓝排版',
+      desc: '免等待 AI，统一全部幻灯片背景、标题与正文字体字号及行距（可撤销）',
+      actions: [
+        {
+          type: 'ppt.auto_typeset',
+          title: '全套商务蓝排版',
+          params: { theme: 'corporate_blue' },
+        },
+      ],
+    },
+    {
+      label: '一致性体检',
+      desc: '扫描全套 PPT 的字体种类、过小字号(<12pt)与空白页',
+      actions: [
+        {
+          type: 'ppt.audit_consistency',
+          title: 'PPT 一致性体检',
+          params: {},
+        },
+      ],
+    },
+  ],
+  none: [],
+};
 
 function colLetter(idx: number): string {
   let n = idx;
@@ -47,7 +175,7 @@ function buildCopyText(ctx: OfficeContext): string {
     return [header, sep, ...body].join('\n');
   }
   if (ctx.app === 'word') {
-    return (ctx.selectionText || ctx.currentParagraphText || ctx.cursorContext || '').trim();
+    return (ctx.selectionText || ctx.documentPreview || ctx.currentParagraphText || '').trim();
   }
   if (ctx.app === 'ppt') {
     if (ctx.selectedText?.trim()) return ctx.selectedText.trim();
@@ -63,29 +191,32 @@ export function ContextBar({
   onChangeTargetWindow,
   onRefresh,
   onOpenDemoExcel,
+  onQuickAction,
   onNotify,
 }: ContextBarProps) {
-  const [expanded, setExpanded] = useState(true);
+  const [expanded, setExpanded] = useState(false);
+  const [runningLabel, setRunningLabel] = useState<string | null>(null);
 
   const windows = context?.windows || [];
   const connected = Boolean(context?.connected);
+  const instantActions = connected && context ? INSTANT_ACTIONS[context.app] || [] : [];
 
   const handleCopySelection = async () => {
     if (!context || !connected) return;
     const text = buildCopyText(context);
     if (!text) {
-      onNotify('当前选区内容为空，暂无可复制内容');
+      onNotify('当前文档内容为空，暂无可复制内容');
       return;
     }
     await window.workbenchAPI.writeClipboardText(text);
-    onNotify(context.app === 'excel' ? '已将选区复制为 Markdown 表格' : '已复制当前选区内容');
+    onNotify(context.app === 'excel' ? '已将选区复制为 Markdown 表格' : '已复制当前文档内容');
   };
 
   const renderSummary = () => {
     if (!context || !connected) {
       return (
-        <span className="context-doc" style={{ color: 'var(--text-secondary)', fontWeight: 400 }}>
-          {context?.reason || '请打开 Excel / Word / PowerPoint 并选中内容（支持先开软件后开文档）'}
+        <span className="context-doc" style={{ color: 'var(--text-secondary)', fontWeight: 400, maxWidth: 'none' }}>
+          {context?.reason || '打开 Excel / Word / PowerPoint 即可自动同步文档主体与选区'}
         </span>
       );
     }
@@ -96,9 +227,14 @@ export function ContextBar({
           <span className="context-doc" title={`${context.workbookName} · ${context.sheetName}`}>
             {context.workbookName} · {context.sheetName}
           </span>
-          <span className="context-addr">
-            {context.effectiveAddress || context.selectionAddress} ({context.rowCount}×{context.colCount})
+          <span className="context-addr" title={`当前选区 ${context.effectiveAddress || context.selectionAddress}`}>
+            选区 {context.effectiveAddress || context.selectionAddress}
           </span>
+          {context.usedRangeAddress && (
+            <span className="context-pill-muted" title="整张工作表已用数据范围">
+              整表 {context.usedRangeAddress}
+            </span>
+          )}
         </>
       );
     }
@@ -112,7 +248,10 @@ export function ContextBar({
           <span className="context-addr">
             {context.hasSelection
               ? `已选 ${(context.selectionText || '').length} 字`
-              : `光标定位 · 共 ${context.paragraphCount || 0} 段`}
+              : `${context.pageCount || 1} 页 · ${context.wordCount || 0} 字`}
+          </span>
+          <span className="context-pill-muted">
+            {context.paragraphCount || 0} 段{(context.tableCount || 0) > 0 ? ` · ${context.tableCount} 表` : ''}
           </span>
         </>
       );
@@ -126,8 +265,10 @@ export function ContextBar({
           </span>
           <span className="context-addr">
             第 {context.currentSlideIndex || 1}/{context.slideCount || 0} 页
-            {context.selectedShapeName ? ` · ${context.selectedShapeName}` : ''}
           </span>
+          {context.selectedShapeName && (
+            <span className="context-pill-muted">{context.selectedShapeName}</span>
+          )}
         </>
       );
     }
@@ -151,12 +292,12 @@ export function ContextBar({
           {(windows.length >= 2 || targetWindowValue !== 'auto') && (
             <select
               className="mini-btn"
-              style={{ maxWidth: '150px' }}
+              style={{ maxWidth: '140px' }}
               value={targetWindowValue}
               onChange={(e) => onChangeTargetWindow(e.target.value)}
               title="多文档并开时可手动锁定具体文档窗口，或选自动跟随"
             >
-              <option value="auto">自动跟随文档</option>
+              <option value="auto">自动跟随</option>
               {windows.map((w) => {
                 const shortTitle = cleanWindowTitle(w.title) || `${w.app.toUpperCase()} 窗口`;
                 return (
@@ -173,10 +314,10 @@ export function ContextBar({
               type="button"
               className="mini-btn primary"
               onClick={onOpenDemoExcel}
-              title="立即打开一个示例销售表格，体验 AI 操作选定单元格"
+              title="立即打开一个示例销售表格体验"
             >
               <FileSpreadsheet size={12} />
-              <span>打开示例 Excel</span>
+              <span>示例表格</span>
             </button>
           )}
 
@@ -185,7 +326,7 @@ export function ContextBar({
               type="button"
               className="mini-btn"
               onClick={() => void handleCopySelection()}
-              title="复制当前选区（Excel 自动转为 Markdown 表格）"
+              title="复制当前内容"
             >
               <Copy size={12} />
             </button>
@@ -196,18 +337,46 @@ export function ContextBar({
               type="button"
               className="mini-btn"
               onClick={() => setExpanded((v) => !v)}
-              title="展开或收起实时选区预览"
+              title="展开或收起实时内容预览"
             >
               {expanded ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
-              <span>{expanded ? '收起' : '选区预览'}</span>
+              <span>{expanded ? '收起' : '预览'}</span>
             </button>
           )}
 
-          <button type="button" className="mini-btn" onClick={onRefresh} title="立即刷新当前选区">
+          <button type="button" className="mini-btn" onClick={onRefresh} title="立即刷新文档上下文">
             <RefreshCw size={12} />
           </button>
         </div>
       </div>
+
+      {connected && onQuickAction && instantActions.length > 0 && (
+        <div className="instant-action-strip">
+          <span className="instant-action-tag">
+            <Wand2 size={11} />
+            <span>免 AI 直出</span>
+          </span>
+          {instantActions.map((item) => (
+            <button
+              key={item.label}
+              type="button"
+              className="mini-btn"
+              disabled={runningLabel !== null}
+              title={item.desc}
+              onClick={async () => {
+                setRunningLabel(item.label);
+                try {
+                  await onQuickAction(item.actions, item.label);
+                } finally {
+                  setRunningLabel(null);
+                }
+              }}
+            >
+              {runningLabel === item.label ? '执行中...' : item.label}
+            </button>
+          ))}
+        </div>
+      )}
 
       {context?.note && <div className="context-note">{context.note}</div>}
 
@@ -275,8 +444,8 @@ export function ContextBar({
             </>
           ) : (
             <>
-              <span style={{ fontWeight: 600, color: 'var(--text-secondary)' }}>【光标所在段】</span>
-              {context.currentParagraphText?.trim() || context.cursorContext?.trim() || '当前段落为空'}
+              <span style={{ fontWeight: 600, color: 'var(--text-secondary)' }}>【文档主体预览】</span>
+              {(context.documentPreview || context.currentParagraphText || '当前文档为空').slice(0, 320)}
             </>
           )}
         </div>
@@ -292,9 +461,11 @@ export function ContextBar({
               {context.selectedText.trim().slice(0, 260)}
             </>
           ) : (
-            (context.shapes || [])
-              .map((s) => `[#${s.index} ${s.name}] ${s.text.trim() || '（空）'}`)
-              .join('\n') || '当前幻灯片无文本框内容'
+            (context.slidesOutline && context.slidesOutline.length > 0
+              ? context.slidesOutline.map((s) => `P${s.index} ${s.title}`).join('  |  ')
+              : (context.shapes || [])
+                  .map((s) => `[#${s.index} ${s.name}] ${s.text.trim() || '（空）'}`)
+                  .join('\n')) || '当前幻灯片无文本框内容'
           )}
         </div>
       )}

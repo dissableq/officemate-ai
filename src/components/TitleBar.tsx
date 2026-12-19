@@ -59,7 +59,7 @@ export function TitleBar({
         <img src={logoImg} alt="智伴办公" className="brand-logo" />
         <span className="brand-title" title="智伴办公 · OfficeMate AI">智伴办公</span>
         <span className="app-badge" title="当前连接的 Office 应用">
-          <span className="status-dot" />
+          <span className={`status-dot ${connected ? 'connected' : ''}`} />
           {badgeText}
         </span>
       </div>
@@ -89,7 +89,7 @@ export function TitleBar({
           type="button"
           className={`icon-btn ${wideMode ? 'active' : ''}`}
           onClick={onToggleWide}
-          title={wideMode ? '恢复窄栏伴随视图' : '展开宽屏视图（看网页 AI 更舒适）'}
+          title={wideMode ? '恢复窄栏伴随视图' : '展开宽屏视图'}
         >
           {wideMode ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
         </button>

@@ -23,7 +23,14 @@ def _describe_single_action(action: dict[str, Any]) -> dict[str, Any]:
     atype = str(action.get("type", "")).strip()
     params = action.get("params") or {}
     title = str(action.get("title") or "").strip()
-    range_label = str(params.get("range") or params.get("dataRange") or "当前选区")
+    range_label = str(
+        params.get("range")
+        or params.get("dataRange")
+        or params.get("scope")
+        or (f"第 {params['slideIndex']} 页" if params.get("slideIndex") else "")
+        or (f"第 {params['paragraphIndex']} 段" if params.get("paragraphIndex") else "")
+        or "当前文档"
+    )
 
     risk = "low"
     detail = title
@@ -36,11 +43,50 @@ def _describe_single_action(action: dict[str, Any]) -> dict[str, Any]:
     elif atype == "excel.write_formulas":
         formulas = params.get("formulas")
         single = params.get("formula")
-        sample = single or (formulas[0][0] if isinstance(formulas, list) and formulas and isinstance(formulas[0], list) else (formulas[0] if isinstance(formulas, list) and formulas else ""))
+        sample = single or (
+            formulas[0][0]
+            if isinstance(formulas, list) and formulas and isinstance(formulas[0], list)
+            else (formulas[0] if isinstance(formulas, list) and formulas else "")
+        )
         detail = title or f"向 {range_label} 写入公式（示例：{sample}）"
     elif atype == "excel.format_range":
-        attrs = [k for k in ("fillColor", "fontColor", "bold", "numberFormat", "borders", "autoFit") if params.get(k) is not None]
-        detail = title or f"设置 {range_label} 样式（{', '.join(attrs) or '格式调整'}）"
+        attrs = [
+            k
+            for k in (
+                "fillColor",
+                "fontColor",
+                "fontName",
+                "fontSize",
+                "bold",
+                "numberFormat",
+                "align",
+                "wrapText",
+                "borders",
+                "autoFit",
+            )
+            if params.get(k) is not None
+        ]
+        detail = title or f"设置 {range_label} 排版样式（{', '.join(attrs) or '格式调整'}）"
+    elif atype == "excel.format_sheet":
+        detail = title or f"对整张工作表（{range_label}）执行一键排版美化"
+    elif atype == "excel.page_setup":
+        detail = title or f"配置工作表打印页面排版（方向：{params.get('orientation', '默认')}）"
+    elif atype == "excel.freeze_panes":
+        detail = title or ("取消冻结窗格" if params.get("unfreeze") else "冻结工作表首行/指定窗格")
+    elif atype == "excel.merge_cells":
+        detail = title or (f"取消合并 {range_label}" if params.get("unmerge") else f"合并单元格 {range_label}")
+        risk = "medium"
+    elif atype == "excel.set_dimensions":
+        detail = title or f"调整 {range_label} 的行高与列宽"
+    elif atype == "excel.auto_filter":
+        detail = title or ("关闭自动筛选" if params.get("enable") is False else f"为 {range_label} 开启自动筛选")
+    elif atype == "excel.manage_sheet":
+        op = str(params.get("operation", "rename"))
+        detail = title or f"工作表主体管理（{op}：{params.get('sheetName') or params.get('newName') or '当前表'}）"
+        risk = "high" if op == "delete" else "medium"
+    elif atype == "excel.find_replace":
+        detail = title or f"在 {range_label} 查找替换「{params.get('find', '')}」→「{params.get('replaceWith', '')}」"
+        risk = "medium"
     elif atype == "excel.conditional_highlight":
         detail = title or f"在 {range_label} 中按条件（{params.get('operator', 'gt')} {params.get('value', '')}）高亮标色"
     elif atype == "excel.clean_data":
@@ -67,6 +113,13 @@ def _describe_single_action(action: dict[str, Any]) -> dict[str, Any]:
         preview = str(params.get("text", ""))[:40]
         detail = title or f"替换 Word 选中文本为：{preview}..."
         risk = "medium"
+    elif atype == "word.replace_document":
+        detail = title or "按结构重写整篇 Word 文档主体内容"
+        risk = "high"
+    elif atype == "word.update_paragraph":
+        mode = str(params.get("mode", "replace"))
+        detail = title or f"对 Word 第 {params.get('paragraphIndex', 1)} 段执行 {mode} 操作"
+        risk = "medium" if mode != "delete" else "high"
     elif atype == "word.insert_text":
         preview = str(params.get("text", ""))[:40]
         detail = title or f"在 Word 中插入文本：{preview}..."
@@ -75,15 +128,48 @@ def _describe_single_action(action: dict[str, Any]) -> dict[str, Any]:
         detail = title or f"在 Word 中插入 {len(rows) + (1 if params.get('headers') else 0)} 行表格"
     elif atype == "word.format_selection":
         detail = title or "调整 Word 选中文本格式"
+    elif atype == "word.format_paragraphs":
+        detail = title or f"对 Word（{params.get('scope', 'document')}）应用字体与段落排版"
+    elif atype == "word.auto_typeset":
+        detail = title or f"对整篇 Word 文档执行一键智能排版（{params.get('preset', 'business')}）"
+    elif atype == "word.page_setup":
+        detail = title or "设置 Word 页面边距、纸张方向与页眉页脚页码"
+    elif atype == "word.find_replace":
+        detail = title or f"Word 全文查找替换「{params.get('find', '')}」→「{params.get('replaceWith', '')}」"
+        risk = "medium"
+    elif atype == "word.insert_page_break":
+        detail = title or "在 Word 中插入分页符"
+    elif atype == "word.format_tables":
+        detail = title or "统一美化 Word 文档中的表格样式与列宽"
     elif atype == "word.add_comment":
         detail = title or f"添加 Word 批注：{str(params.get('text', ''))[:30]}"
     elif atype == "ppt.update_slide_text":
-        detail = title or f"修改当前幻灯片文本：{str(params.get('text', ''))[:35]}"
+        detail = title or f"修改幻灯片文本：{str(params.get('text', ''))[:35]}"
         risk = "medium"
     elif atype == "ppt.add_slide":
         detail = title or f"新建幻灯片「{params.get('title', '新页面')}」"
+    elif atype == "ppt.delete_slide":
+        detail = title or f"删除第 {params.get('slideIndex', '当前')} 页幻灯片"
+        risk = "high"
+    elif atype == "ppt.duplicate_slide":
+        detail = title or f"复制第 {params.get('slideIndex', '当前')} 页幻灯片"
+    elif atype == "ppt.reorder_slide":
+        detail = title or f"将第 {params.get('fromIndex', '当前')} 页移动到第 {params.get('toIndex', 1)} 页"
+        risk = "medium"
+    elif atype == "ppt.format_slide":
+        scope_txt = "全部幻灯片" if params.get("scope") == "all" else f"第 {params.get('slideIndex', '当前')} 页"
+        detail = title or f"排版美化 {scope_txt} 的字体、配色与背景"
+    elif atype == "ppt.auto_typeset":
+        detail = title or f"全套 PPT 一键统一排版（主题：{params.get('theme', 'corporate_blue')}）"
+    elif atype == "ppt.add_textbox":
+        detail = title or "在幻灯片中新增文本框"
+    elif atype == "ppt.add_table":
+        detail = title or "在幻灯片中插入并美化表格"
+    elif atype == "ppt.find_replace":
+        detail = title or f"全套 PPT 查找替换「{params.get('find', '')}」→「{params.get('replaceWith', '')}」"
+        risk = "medium"
     elif atype == "ppt.set_notes":
-        detail = title or "写入当前幻灯片演讲者备注"
+        detail = title or "写入幻灯片演讲者备注"
     else:
         detail = title or f"未知操作：{atype}"
         risk = "high"

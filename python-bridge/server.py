@@ -133,11 +133,15 @@ class BridgeHandler(BaseHTTPRequestHandler):
 
     def _send_json(self, status: int, payload: Any) -> None:
         raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(raw)))
-        self.end_headers()
-        self.wfile.write(raw)
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            # Electron 轮询取消或窗口关闭时静默忽略断连，避免污染 stderr
+            return
 
     def _authorized(self) -> bool:
         expected = self.server.auth_token
@@ -149,10 +153,14 @@ class BridgeHandler(BaseHTTPRequestHandler):
             return False
         return True
 
+    MAX_BODY_BYTES = 25 * 1024 * 1024
+
     def _read_json_body(self) -> dict[str, Any]:
         length = int(self.headers.get("Content-Length") or 0)
         if length <= 0:
             return {}
+        if length > self.MAX_BODY_BYTES:
+            raise ValueError(f"Request body too large ({length} bytes)")
         raw = self.rfile.read(length)
         return json.loads(raw.decode("utf-8"))
 

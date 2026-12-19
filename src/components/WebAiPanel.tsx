@@ -3,50 +3,66 @@ import {
   ArrowLeft,
   ClipboardCheck,
   ExternalLink,
+  LogIn,
   Maximize2,
+  Plus,
   RefreshCw,
   SendToBack,
   Sparkles,
   X,
 } from 'lucide-react';
-import type { ActionExecuteItemResult, ActionPlan, OfficeAction, OfficeAppType, OfficeContext, WebAiSite } from '../types';
+import type {
+  ActionExecuteItemResult,
+  ActionPlan,
+  ContextScope,
+  OfficeAction,
+  OfficeAppType,
+  OfficeContext,
+  WebAiSite,
+} from '../types';
 import { parseAiResponseToActionPlan } from '../utils/actionParser';
 import { buildWebAiPrompt } from '../utils/promptBuilder';
+import { formatRedactionSummary, redactSensitiveText } from '../utils/privacyRedactor';
 import { ActionPreviewCard } from './ActionPreviewCard';
 
 interface WebAiPanelProps {
   context: OfficeContext | null;
+  scope: ContextScope;
   sites: WebAiSite[];
   activeSiteId: string;
   wideMode: boolean;
   undoAvailable: number;
+  onChangeScope: (scope: ContextScope) => void;
   onSelectSite: (id: string) => void;
   onToggleWide: () => void;
   onExecuteActions: (actions: OfficeAction[]) => Promise<{ ok: boolean; results: ActionExecuteItemResult[]; undoAvailable: number }>;
   onUndo: () => Promise<void>;
   onOpenSettings: () => void;
+  onNotify?: (msg: string) => void;
 }
 
 const WEB_QUICK_PILLS: Record<OfficeAppType, Array<{ label: string; prompt: string }>> = {
   excel: [
-    { label: '+ 合计公式', prompt: '在选区右侧或下方自动写入动态 SUM 合计公式并设置千分位格式' },
-    { label: '标红低于均值', prompt: '将选区数值列中低于平均值的单元格高亮标红加粗' },
-    { label: '清洗去重', prompt: '清洗选区数据：去除前后及多余空格、统一日期并删除重复行' },
-    { label: '生成柱状图', prompt: '基于选区数据在右侧空白处生成原生 Excel 柱状对比图' },
-    { label: '清除杂乱格式', prompt: '清除选区的背景底色、字体颜色和多余边框样式' },
+    { label: '整表一键排版', prompt: '使用 excel.format_sheet 对整张工作表进行商务美化排版（统一字体、深色表头、斑马纹、边框、冻结首行与自动列宽）' },
+    { label: '横向打印排版', prompt: '使用 excel.page_setup 设置横向纸张、所有列适应一页宽、窄边距与打印网格线' },
+    { label: '+ 合计公式', prompt: '在表格右侧或下方自动写入动态 SUM 合计公式并设置千分位格式' },
+    { label: '清洗去重', prompt: '清洗整表数据：去除多余空格、统一日期并删除重复行' },
+    { label: '生成柱状图', prompt: '基于表格数据在右侧空白处生成原生 Excel 柱状对比图' },
   ],
   word: [
-    { label: '润色精简', prompt: '润色并精简选中段落，保持原意并替换写回文档' },
-    { label: '整理成表格', prompt: '将选中文本要点提取为二维结构化表格并插入 Word' },
-    { label: '添加审阅批注', prompt: '对选中段落给出专业审阅建议并插入 Word 批注' },
+    { label: '全文智能排版', prompt: '使用 word.auto_typeset 对整篇 Word 文档执行商务风格一键排版并添加页码、美化表格' },
+    { label: '学术/公文排版', prompt: '使用 word.auto_typeset 对整篇文档执行学术规范排版（宋体小四、1.5倍行距、首行缩进2字符）' },
+    { label: '美化全文表格', prompt: '使用 word.format_tables 统一美化文档中的全部表格并自适应列宽' },
+    { label: '重构润色全文', prompt: '优化整篇文档的逻辑结构与标题层级，并通过 word.replace_document 写回文档主体' },
   ],
   ppt: [
-    { label: '提炼要点', prompt: '把当前幻灯片正文精炼成条理清晰的汇报要点并更新文本框' },
-    { label: '新建总结页', prompt: '基于当前页主题在下一页新建总结幻灯片并写演讲备注' },
-    { label: '写演讲备注', prompt: '为当前幻灯片生成约 120 字口语化演讲稿并写入备注栏' },
+    { label: '全套统一排版', prompt: '使用 ppt.auto_typeset 对全套 PPT 执行统一商务蓝排版（统一背景、标题与正文字体字号及行距）' },
+    { label: '提炼当前页要点', prompt: '把当前幻灯片正文精炼成条理清晰的汇报要点并更新文本框' },
+    { label: '新建总结页', prompt: '结合全套 PPT 大纲在末尾新建总结幻灯片并写演讲备注' },
+    { label: '插入数据表格', prompt: '将当前页信息整理成结构化表格并通过 ppt.add_table 插入幻灯片' },
   ],
   none: [
-    { label: '生成示例指令', prompt: '帮我分析当前办公需求并生成标准化操作方案' },
+    { label: '生成操作方案', prompt: '帮我分析当前办公需求并生成标准化 Office 操作方案' },
   ],
 };
 
@@ -112,6 +128,8 @@ const EXTRACT_LAST_REPLY_SCRIPT = `
     '[class*="tongyi-markdown"]',
     '[class*="hyc-content-markdown"]',
     '[class*="markdown-body"]',
+    '[class*="answer-content"]',
+    '[class*="custom-html"]',
     '[class*="markdown"]',
     '[data-testid*="message"]',
     '[class*="assistant"]',
@@ -145,22 +163,30 @@ const EXTRACT_LAST_REPLY_SCRIPT = `
 
 export function WebAiPanel({
   context,
+  scope,
   sites,
   activeSiteId,
   wideMode,
   undoAvailable,
+  onChangeScope,
   onSelectSite,
   onToggleWide,
   onExecuteActions,
   onUndo,
   onOpenSettings,
+  onNotify,
 }: WebAiPanelProps) {
-  const enabledSites = sites.filter((s) => s.enabled);
-  const currentSite =
-    enabledSites.find((s) => s.id === activeSiteId) || enabledSites[0] || sites[0];
+  const currentSite = sites.find((s) => s.id === activeSiteId) || sites[0];
 
   const webviewRefs = useRef<Record<string, Electron.WebviewTag | null>>({});
   const [instruction, setInstruction] = useState('');
+  const [redactBeforeSend, setRedactBeforeSend] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('officemate_redact_enabled') === '1';
+    } catch {
+      return false;
+    }
+  });
   const [statusTip, setStatusTip] = useState<string>('');
   const [parsedPlan, setParsedPlan] = useState<ActionPlan | null>(null);
   const [planStatus, setPlanStatus] = useState<'pending' | 'applied' | 'failed' | 'undone'>('pending');
@@ -170,13 +196,35 @@ export function WebAiPanel({
   const appKey: OfficeAppType = context?.connected ? context.app : 'none';
   const quickPills = WEB_QUICK_PILLS[appKey] || WEB_QUICK_PILLS.none;
 
-  const handleInjectSelectionPrompt = async (customAsk?: string) => {
-    const ask = (customAsk ?? instruction).trim() || '请分析我当前选中的数据并给出优化修改建议（附带操作指令）';
-    const fullPrompt = buildWebAiPrompt(ask, context);
+  const handleReloginCurrent = async () => {
+    if (!currentSite) return;
+    await window.workbenchAPI.openWebAiLoginWindow({
+      name: currentSite.name,
+      url: currentSite.url,
+      partition: currentSite.partition,
+    });
+    activeWebview?.reload();
+    onNotify?.(`已刷新「${currentSite.name}」登录会话`);
+  };
+
+  const handleInjectPrompt = async (customAsk?: string) => {
+    const ask =
+      (customAsk ?? instruction).trim() ||
+      '请分析我当前的 Office 文档内容并给出优化或排版修改方案（附带操作指令）';
+    let fullPrompt = buildWebAiPrompt(ask, context, scope);
+    let redTip = '';
+    if (redactBeforeSend) {
+      const r = redactSensitiveText(fullPrompt);
+      fullPrompt = r.redactedText;
+      redTip = formatRedactionSummary(r);
+    }
     await window.workbenchAPI.writeClipboardText(fullPrompt);
+    if (redTip) {
+      onNotify?.(redTip);
+    }
 
     if (!activeWebview) {
-      setStatusTip('已组装选区上下文并复制到剪贴板，请直接在网页输入框 Ctrl+V 粘贴发送。');
+      setStatusTip('已组装文档上下文并复制到剪贴板，请直接在网页输入框 Ctrl+V 粘贴发送。');
       return;
     }
 
@@ -186,7 +234,7 @@ export function WebAiPanel({
         true
       )) as { injected?: boolean } | null;
       if (res?.injected) {
-        setStatusTip('已将当前选区内容与指令填入网页输入框（并同步剪贴板），请按回车或点击发送！');
+        setStatusTip('已将当前文档上下文与指令填入网页输入框（并同步剪贴板），请按回车或点击发送！');
       } else {
         setStatusTip('网页当前未定位到输入框，提示词已复制到剪贴板，请直接 Ctrl+V 粘贴发送。');
       }
@@ -198,7 +246,7 @@ export function WebAiPanel({
   const applyParsedText = (raw: string, sourceHint: string) => {
     const plan = parseAiResponseToActionPlan(raw, context?.app || 'excel', true);
     if (!plan) {
-      setStatusTip(`从${sourceHint}未识别到可执行的表格/公式/操作指令，请确认回复中包含代码块、表格或正文。`);
+      setStatusTip(`从${sourceHint}未识别到可执行的表格/公式/排版操作指令，请确认回复中包含代码块或表格。`);
       return;
     }
     setParsedPlan(plan);
@@ -243,7 +291,7 @@ export function WebAiPanel({
     <div className="webai-panel">
       <div className="webai-sites-bar">
         <div className="webai-tabs">
-          {enabledSites.map((site) => (
+          {sites.map((site) => (
             <button
               key={site.id}
               type="button"
@@ -257,13 +305,23 @@ export function WebAiPanel({
             type="button"
             className="site-pill"
             onClick={onOpenSettings}
-            title="开启豆包、Kimi、通义千问或添加自定义免费网页 AI"
+            title="前往设置添加或管理网页反代账号"
+            style={{ display: 'inline-flex', alignItems: 'center', gap: '3px' }}
           >
-            + 更多网站
+            <Plus size={11} />
+            <span>添加账号</span>
           </button>
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '3px' }}>
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={() => void handleReloginCurrent()}
+            title="弹窗重新登录当前网页账号"
+          >
+            <LogIn size={13} />
+          </button>
           <button
             type="button"
             className="icon-btn"
@@ -310,7 +368,7 @@ export function WebAiPanel({
               className="quick-pill"
               onClick={() => {
                 setInstruction(item.prompt);
-                void handleInjectSelectionPrompt(item.prompt);
+                void handleInjectPrompt(item.prompt);
               }}
               title={item.prompt}
             >
@@ -323,36 +381,84 @@ export function WebAiPanel({
           <input
             type="text"
             className="text-input"
-            placeholder="输入想让免费网页 AI 对当前选区做什么（或直接点上方快捷胶囊）"
+            placeholder="输入想让网页 AI 对文档或排版做什么（或点上方快捷胶囊）"
             value={instruction}
             onChange={(e) => setInstruction(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === 'Enter') {
-                void handleInjectSelectionPrompt();
+                void handleInjectPrompt();
               }
             }}
           />
+          <label
+            style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '11px', color: 'var(--text-secondary)', cursor: 'pointer', whiteSpace: 'nowrap' }}
+            title="发送给网页 AI 前在本地自动脱敏手机号、身份证号、银行卡号与邮箱"
+          >
+            <input
+              type="checkbox"
+              checked={redactBeforeSend}
+              onChange={(e) => {
+                const next = e.target.checked;
+                setRedactBeforeSend(next);
+                try {
+                  localStorage.setItem('officemate_redact_enabled', next ? '1' : '0');
+                } catch {
+                  // ignore
+                }
+              }}
+            />
+            <span>脱敏</span>
+          </label>
+          <div className="safety-toggle" title="切换发送给网页 AI 的文档范围">
+            <button
+              type="button"
+              className={`safety-opt ${scope === 'document' ? 'active' : ''}`}
+              onClick={() => onChangeScope('document')}
+            >
+              全文
+            </button>
+            <button
+              type="button"
+              className={`safety-opt ${scope === 'selection' ? 'active' : ''}`}
+              onClick={() => onChangeScope('selection')}
+            >
+              选区
+            </button>
+          </div>
         </div>
 
         <div className="webai-btn-row">
           <button
             type="button"
             className="mini-btn primary"
-            onClick={() => void handleInjectSelectionPrompt()}
-            title="自动读取当前 Office 选区数据并填入网页输入框（同时复制剪贴板）"
+            onClick={() => void handleInjectPrompt()}
+            title="自动读取当前 Office 文档内容并填入网页输入框（同时复制剪贴板）"
           >
             <SendToBack size={12} />
-            <span>1. 填入选区指令</span>
+            <span>1. 填入文档指令</span>
           </button>
 
           <button
             type="button"
             className="mini-btn"
             onClick={() => void handleExtractFromPage()}
-            title="读取当前网页最后一条 AI 回复（支持表格、代码块与文字），解析出变更预览"
+            title="读取当前网页最后一条 AI 回复（支持排版指令、表格、代码块与文字）"
           >
             <Sparkles size={12} />
             <span>2. 解析网页回复</span>
+          </button>
+
+          <button
+            type="button"
+            className="mini-btn"
+            onClick={async () => {
+              const ctxPrompt = buildWebAiPrompt('（仅附带当前文档上下文，请在下方补充你的具体要求）', context, scope);
+              await window.workbenchAPI.writeClipboardText(ctxPrompt);
+              setStatusTip('已将当前文档上下文复制到剪贴板，可直接粘贴到任意网页 AI。');
+            }}
+            title="仅复制当前 Office 文档上下文到剪贴板"
+          >
+            <span>复制上下文</span>
           </button>
 
           <button
@@ -370,7 +476,7 @@ export function WebAiPanel({
       </div>
 
       <div className="webview-container">
-        {enabledSites.map((site) => (
+        {sites.map((site) => (
           <webview
             key={site.id}
             ref={(el) => {

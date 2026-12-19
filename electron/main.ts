@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard, globalShortcut, ipcMain, Menu, nativeImage, screen, shell, Tray } from 'electron';
+import { app, BrowserWindow, clipboard, globalShortcut, ipcMain, Menu, nativeImage, screen, session, shell, Tray } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import type {
@@ -13,7 +13,7 @@ import type {
 } from '../src/types';
 import { fetchModels, streamChatCompletion, testModelConnection } from './llmClient';
 import { OfficeBridgeClient } from './officeBridgeClient';
-import { loadConfig, MODEL_PRESET_TEMPLATES, saveConfig } from './store';
+import { loadConfig, MODEL_PRESET_TEMPLATES, saveConfig, WEB_AI_PRESET_TEMPLATES } from './store';
 
 const NARROW_WIDTH = 470;
 const WIDE_WIDTH = 900;
@@ -281,11 +281,20 @@ function computeContextSignature(ctx: OfficeContext): string {
     undoAvailable: ctx.undoAvailable,
     wb: ctx.workbookName,
     sh: ctx.sheetName,
+    shs: ctx.sheetNames,
     addr: ctx.selectionAddress,
     eff: ctx.effectiveAddress,
+    used: ctx.usedRangeAddress,
+    ur: ctx.usedRowCount,
+    uc: ctx.usedColCount,
+    cc: ctx.chartCount,
+    fp: ctx.freezePanes,
     vals: ctx.values?.slice(0, 8),
     fmls: ctx.formulas?.slice(0, 8),
     doc: ctx.documentName,
+    pc: ctx.paragraphCount,
+    tc: ctx.tableCount,
+    wc: ctx.wordCount,
     ws: ctx.selectionStart,
     we: ctx.selectionEnd,
     wt: ctx.selectionText?.slice(0, 200),
@@ -465,6 +474,71 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle('config:getModelPresets', () => MODEL_PRESET_TEMPLATES);
+
+  ipcMain.handle('config:getWebAiPresets', () => WEB_AI_PRESET_TEMPLATES);
+
+  ipcMain.handle(
+    'webai:openLoginWindow',
+    async (_evt, args: { name: string; url: string; partition: string }) => {
+      const targetUrl = (args?.url || '').trim();
+      const partition = (args?.partition || 'persist:webai-default').trim();
+      if (!/^https?:\/\//i.test(targetUrl)) {
+        return { ok: false, loggedIn: false, cookieCount: 0 };
+      }
+
+      return new Promise<{ ok: boolean; loggedIn: boolean; cookieCount: number }>((resolve) => {
+        const loginWin = new BrowserWindow({
+          width: 1020,
+          height: 740,
+          parent: mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined,
+          autoHideMenuBar: true,
+          icon: resolveAppIconPath(),
+          title: `登录 ${args?.name || '网页 AI'}（完成登录后关闭此窗口即可生效）`,
+          webPreferences: {
+            partition,
+            contextIsolation: true,
+            nodeIntegration: false,
+          },
+        });
+
+        const cleanUa = loginWin.webContents.getUserAgent().replace(/Electron\/[^\s]+\s?/g, '');
+        loginWin.webContents.setUserAgent(cleanUa);
+        loginWin.webContents.setWindowOpenHandler(({ url }) => {
+          if (/^https?:\/\//i.test(url)) {
+            if (url.includes('oauth') || url.includes('login') || url.includes('auth') || url.includes('qr')) {
+              return { action: 'allow' };
+            }
+            void loginWin.loadURL(url);
+          }
+          return { action: 'deny' };
+        });
+
+        void loginWin.loadURL(targetUrl);
+
+        loginWin.on('closed', async () => {
+          try {
+            const ses = session.fromPartition(partition);
+            const cookies = await ses.cookies.get({});
+            resolve({ ok: true, loggedIn: true, cookieCount: cookies.length });
+          } catch {
+            resolve({ ok: true, loggedIn: true, cookieCount: 0 });
+          }
+        });
+      });
+    }
+  );
+
+  ipcMain.handle('webai:clearSession', async (_evt, partition: string) => {
+    try {
+      if (partition && partition.trim()) {
+        const ses = session.fromPartition(partition.trim());
+        await ses.clearStorageData();
+      }
+      return { ok: true };
+    } catch {
+      return { ok: false };
+    }
+  });
 
   ipcMain.handle('llm:fetchModels', (_evt, profile: ModelProfile) => fetchModels(profile));
 

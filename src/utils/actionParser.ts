@@ -1,37 +1,97 @@
 import type { ActionPlan, OfficeAction, OfficeAppType } from '../types';
 
+function sanitizeRelaxedJson(raw: string): string {
+  // Strip single-line // comments outside strings & trailing commas before } or ]
+  return raw
+    .replace(/^\uFEFF/, '')
+    .replace(/,\s*([}\]])/g, '$1')
+    .trim();
+}
+
 function tryParseActionJson(raw: string): ActionPlan | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
-  try {
-    const parsed = JSON.parse(trimmed) as unknown;
-    if (Array.isArray(parsed)) {
-      const valid = normalizeActions(parsed);
-      if (valid.length > 0) {
-        return { summary: `解析到 ${valid.length} 项待应用操作`, actions: valid };
-      }
-      return null;
-    }
-    if (parsed && typeof parsed === 'object') {
-      const obj = parsed as { summary?: unknown; actions?: unknown; type?: unknown; params?: unknown };
-      if (Array.isArray(obj.actions)) {
-        const valid = normalizeActions(obj.actions);
-        if (valid.length > 0) {
-          return {
-            summary: typeof obj.summary === 'string' && obj.summary.trim() ? obj.summary.trim() : `解析到 ${valid.length} 项操作`,
-            actions: valid,
-          };
-        }
-      }
-      if (typeof obj.type === 'string') {
-        const valid = normalizeActions([obj]);
-        if (valid.length > 0) {
-          return { summary: '解析到 1 项操作', actions: valid };
-        }
+
+  const parseCandidate = (text: string): unknown | null => {
+    try {
+      return JSON.parse(text);
+    } catch {
+      try {
+        return JSON.parse(sanitizeRelaxedJson(text));
+      } catch {
+        return null;
       }
     }
-  } catch {
+  };
+
+  const parsed = parseCandidate(trimmed);
+  if (!parsed) return null;
+
+  if (Array.isArray(parsed)) {
+    const valid = normalizeActions(parsed);
+    if (valid.length > 0) {
+      return { summary: `解析到 ${valid.length} 项待应用操作`, actions: valid };
+    }
     return null;
+  }
+  if (typeof parsed === 'object') {
+    const obj = parsed as { summary?: unknown; actions?: unknown; type?: unknown; params?: unknown };
+    if (Array.isArray(obj.actions)) {
+      const valid = normalizeActions(obj.actions);
+      if (valid.length > 0) {
+        return {
+          summary:
+            typeof obj.summary === 'string' && obj.summary.trim()
+              ? obj.summary.trim()
+              : `解析到 ${valid.length} 项操作`,
+          actions: valid,
+        };
+      }
+    }
+    if (typeof obj.type === 'string') {
+      const valid = normalizeActions([obj]);
+      if (valid.length > 0) {
+        return { summary: '解析到 1 项操作', actions: valid };
+      }
+    }
+  }
+  return null;
+}
+
+function extractEmbeddedActionsJson(text: string): ActionPlan | null {
+  const keyIdx = text.lastIndexOf('"actions"');
+  if (keyIdx < 0) return null;
+  const start = text.lastIndexOf('{', keyIdx);
+  if (start < 0) return null;
+  let depth = 0;
+  let inStr = false;
+  let escape = false;
+  for (let i = start; i < text.length; i++) {
+    const ch = text[i];
+    if (escape) {
+      escape = false;
+      continue;
+    }
+    if (ch === '\\' && inStr) {
+      escape = true;
+      continue;
+    }
+    if (ch === '"') {
+      inStr = !inStr;
+      continue;
+    }
+    if (!inStr) {
+      if (ch === '{') depth++;
+      else if (ch === '}') {
+        depth--;
+        if (depth === 0) {
+          const slice = text.slice(start, i + 1);
+          const plan = tryParseActionJson(slice);
+          if (plan) return plan;
+          break;
+        }
+      }
+    }
   }
   return null;
 }
@@ -127,13 +187,17 @@ export function parseAiResponseToActionPlan(
     }
   }
 
-  // 2. Try raw JSON directly (e.g., user copied JSON from web AI)
+  // 2. Try raw JSON directly or embedded JSON object containing "actions"
   const direct = tryParseActionJson(text);
   if (direct) {
     return { ...direct, sourceLabel: 'JSON 指令' };
   }
+  const embedded = extractEmbeddedActionsJson(text);
+  if (embedded) {
+    return { ...embedded, sourceLabel: 'JSON 指令' };
+  }
 
-  // 3. Detect Markdown table -> convert to Excel values or Word table
+  // 3. Detect Markdown table -> convert to Excel values, Word table, or PPT table
   const mdTable = parseMarkdownTable(text);
   if (mdTable && (mdTable.headers.length > 0 || mdTable.rows.length > 0)) {
     if (activeApp === 'word') {
@@ -145,6 +209,23 @@ export function parseAiResponseToActionPlan(
             id: `tbl_${Date.now()}`,
             type: 'word.insert_table',
             title: `插入 ${mdTable.rows.length + (mdTable.headers.length ? 1 : 0)} 行表格`,
+            params: {
+              headers: mdTable.headers,
+              rows: mdTable.rows,
+            },
+          },
+        ],
+      };
+    }
+    if (activeApp === 'ppt') {
+      return {
+        summary: '从回复表格提取：插入 PPT 幻灯片表格',
+        sourceLabel: 'Markdown 表格识别',
+        actions: [
+          {
+            id: `ppt_tbl_${Date.now()}`,
+            type: 'ppt.add_table',
+            title: `在当前幻灯片插入 ${mdTable.rows.length + (mdTable.headers.length ? 1 : 0)} 行表格`,
             params: {
               headers: mdTable.headers,
               rows: mdTable.rows,
@@ -235,5 +316,6 @@ export function parseAiResponseToActionPlan(
 export function stripOfficeActionBlocks(content: string): string {
   return content
     .replace(/```office-actions[\s\S]*?```/gi, '')
+    .replace(/```json\s*\r?\n[\s\S]*?"actions"[\s\S]*?```/gi, '')
     .trim();
 }

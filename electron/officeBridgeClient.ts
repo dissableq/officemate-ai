@@ -139,12 +139,15 @@ export class OfficeBridgeClient {
     });
   }
 
-  public async request<T>(method: 'GET' | 'POST', route: string, body?: unknown): Promise<T> {
-    await this.ensureStarted();
+  private async doFetch<T>(method: 'GET' | 'POST', route: string, body?: unknown): Promise<T> {
     if (this.port === null) {
       throw new Error('Office 桥接端口未就绪。');
     }
     const url = `http://127.0.0.1:${this.port}${route}`;
+    // Full-document typesetting and large sheet operations can take longer than 25s
+    const timeoutMs = route.startsWith('/api/actions/execute') || route.startsWith('/api/actions/undo')
+      ? 120000
+      : 20000;
     const resp = await fetch(url, {
       method,
       headers: {
@@ -152,12 +155,32 @@ export class OfficeBridgeClient {
         'X-Bridge-Token': this.token,
       },
       body: body !== undefined ? JSON.stringify(body) : undefined,
-      signal: AbortSignal.timeout(25000),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     if (!resp.ok) {
       throw new Error(`Office 桥接请求失败 (HTTP ${resp.status})`);
     }
     return (await resp.json()) as T;
+  }
+
+  public async request<T>(method: 'GET' | 'POST', route: string, body?: unknown): Promise<T> {
+    await this.ensureStarted();
+    try {
+      return await this.doFetch<T>(method, route, body);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      // Auto-recover once if the local bridge process exited or refused connection
+      const isConnLost =
+        !this.proc ||
+        this.proc.killed ||
+        /ECONNREFUSED|ECONNRESET|fetch failed/i.test(msg);
+      if (isConnLost && method === 'GET') {
+        this.stop();
+        await this.ensureStarted();
+        return await this.doFetch<T>(method, route, body);
+      }
+      throw err;
+    }
   }
 
   public stop(): void {

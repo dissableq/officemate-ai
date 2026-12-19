@@ -31,6 +31,10 @@ const api: WorkbenchAPI = {
   getConfig: () => ipcRenderer.invoke('config:get'),
   saveConfig: (config: WorkbenchConfig) => ipcRenderer.invoke('config:save', config),
   getModelPresets: () => ipcRenderer.invoke('config:getModelPresets'),
+  getWebAiPresets: () => ipcRenderer.invoke('config:getWebAiPresets'),
+
+  openWebAiLoginWindow: (args) => ipcRenderer.invoke('webai:openLoginWindow', args),
+  clearWebAiSession: (partition) => ipcRenderer.invoke('webai:clearSession', partition),
 
   fetchModels: (profile: ModelProfile) => ipcRenderer.invoke('llm:fetchModels', profile),
   testModelConnection: (profile: ModelProfile) => ipcRenderer.invoke('llm:testConnection', profile),

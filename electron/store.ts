@@ -1,7 +1,13 @@
 import { app, safeStorage } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { ModelPresetTemplate, ModelProfile, WebAiSite, WorkbenchConfig } from '../src/types';
+import type {
+  ModelPresetTemplate,
+  ModelProfile,
+  WebAiPresetTemplate,
+  WebAiSite,
+  WorkbenchConfig,
+} from '../src/types';
 
 export const MODEL_PRESET_TEMPLATES: ModelPresetTemplate[] = [
   {
@@ -94,67 +100,79 @@ export const MODEL_PRESET_TEMPLATES: ModelPresetTemplate[] = [
   },
 ];
 
-const DEFAULT_WEB_AI_SITES: WebAiSite[] = [
+/**
+ * Built-in domestic Web AI reverse-proxy / web-bridge channels.
+ * Not shown on the main workspace until the user logs in & binds an account via Settings.
+ */
+export const WEB_AI_PRESET_TEMPLATES: WebAiPresetTemplate[] = [
   {
-    id: 'deepseek-web',
+    key: 'deepseek-web',
     name: 'DeepSeek 网页版',
     url: 'https://chat.deepseek.com',
     partition: 'persist:webai-deepseek',
-    enabled: true,
-    builtin: true,
+    badge: '推荐',
+    hint: '内置网页直连反代，扫码/账号登录后免 API Key 直接联动操控文档',
   },
   {
-    id: 'doubao-web',
+    key: 'doubao-web',
     name: '豆包网页版',
     url: 'https://www.doubao.com/chat/',
     partition: 'persist:webai-doubao',
-    enabled: false,
-    builtin: true,
+    badge: '热门',
+    hint: '字节跳动豆包网页端，登录账号即可免费对话与生成表格/文案',
   },
   {
-    id: 'kimi-web',
+    key: 'kimi-web',
     name: 'Kimi 网页版',
     url: 'https://kimi.moonshot.cn/',
     partition: 'persist:webai-kimi',
-    enabled: false,
-    builtin: true,
+    badge: '长文档',
+    hint: 'Moonshot Kimi 网页端，擅长整篇长 Word/PPT 分析与排版重构',
   },
   {
-    id: 'qwen-web',
+    key: 'qwen-web',
     name: '通义千问网页版',
     url: 'https://tongyi.aliyun.com/qianwen/',
     partition: 'persist:webai-qwen',
-    enabled: false,
-    builtin: true,
+    badge: '办公强项',
+    hint: '阿里云通义千问网页端，中文办公文档与表格理解表现稳定',
   },
   {
-    id: 'yuanbao-web',
+    key: 'yuanbao-web',
     name: '腾讯元宝',
     url: 'https://yuanbao.tencent.com/chat/',
     partition: 'persist:webai-yuanbao',
-    enabled: false,
-    builtin: true,
+    badge: '免 Key',
+    hint: '支持微信/QQ 扫码登录，内置混元与 DeepSeek 满血版能力',
   },
-];
-
-const DEFAULT_MODEL_PROFILES: ModelProfile[] = [
   {
-    id: 'preset-deepseek',
-    name: 'DeepSeek API',
-    provider: 'openai',
-    baseUrl: 'https://api.deepseek.com/v1',
-    apiKey: '',
-    model: 'deepseek-chat',
-    temperature: 0.2,
+    key: 'chatglm-web',
+    name: '智谱清言',
+    url: 'https://chatglm.cn/main/alltoolsdetail',
+    partition: 'persist:webai-chatglm',
+    badge: '免 Key',
+    hint: '智谱清言网页端，支持文档总结、数据分析与方案撰写',
+  },
+  {
+    key: 'yiyan-web',
+    name: '文心一言',
+    url: 'https://yiyan.baidu.com/',
+    partition: 'persist:webai-yiyan',
+    badge: '免 Key',
+    hint: '百度文心一言网页端，登录后可直接联动 Office 写作与润色',
   },
 ];
 
+/**
+ * Clean zero-provider default: no third-party AI APIs or web AI accounts are pre-enabled.
+ * Options only appear on the main workspace after the user adds/binds them in Settings.
+ */
 export function getDefaultConfig(): WorkbenchConfig {
   return {
-    modelProfiles: DEFAULT_MODEL_PROFILES,
-    activeModelId: 'preset-deepseek',
-    webAiSites: DEFAULT_WEB_AI_SITES,
-    activeWebSiteId: 'deepseek-web',
+    modelProfiles: [],
+    activeModelId: '',
+    webAiSites: [],
+    activeWebSiteId: '',
     preferences: {
       confirmBeforeApply: true,
       autoDock: true,
@@ -164,6 +182,7 @@ export function getDefaultConfig(): WorkbenchConfig {
       minimizeToTray: true,
       autoWideOnWebAi: true,
       globalShortcut: 'Alt+Shift+O',
+      defaultScope: 'document',
     },
   };
 }
@@ -207,25 +226,22 @@ function decryptSecret(item: StoredModelProfile): string {
   return item.apiKeyPlain || '';
 }
 
-function mergeBuiltinSites(savedSites?: WebAiSite[]): WebAiSite[] {
-  if (!savedSites || !Array.isArray(savedSites) || savedSites.length === 0) {
-    return DEFAULT_WEB_AI_SITES;
+function normalizeSavedSites(savedSites?: WebAiSite[]): WebAiSite[] {
+  if (!Array.isArray(savedSites)) {
+    return [];
   }
-  const byId = new Map(savedSites.map((s) => [s.id, s]));
-  const merged: WebAiSite[] = [];
-  for (const builtin of DEFAULT_WEB_AI_SITES) {
-    const existing = byId.get(builtin.id);
-    if (existing) {
-      merged.push({ ...builtin, ...existing, builtin: true });
-      byId.delete(builtin.id);
-    } else {
-      merged.push(builtin);
-    }
-  }
-  for (const custom of byId.values()) {
-    merged.push(custom);
-  }
-  return merged;
+  return savedSites
+    .filter((s) => s && typeof s.id === 'string' && typeof s.url === 'string' && s.url.trim())
+    .map((s) => ({
+      id: s.id,
+      name: s.name || s.url,
+      url: s.url,
+      partition: s.partition || `persist:webai-${s.id}`,
+      enabled: s.enabled !== false,
+      builtin: Boolean(s.builtin),
+      presetKey: s.presetKey,
+      accountBound: s.accountBound !== false,
+    }));
 }
 
 export function loadConfig(): WorkbenchConfig {
@@ -248,19 +264,22 @@ export function loadConfig(): WorkbenchConfig {
           model: p.model || '',
           temperature: typeof p.temperature === 'number' ? p.temperature : 0.2,
         }))
-      : defaults.modelProfiles;
+      : [];
 
-    const sites = mergeBuiltinSites(parsed.webAiSites);
-    const activeWebExists = sites.some((s) => s.id === parsed.activeWebSiteId && s.enabled);
-    const firstEnabled = sites.find((s) => s.enabled);
+    const sites = normalizeSavedSites(parsed.webAiSites);
+    const activeModelExists = profiles.some((p) => p.id === parsed.activeModelId);
+    const activeWebExists = sites.some(
+      (s) => s.id === parsed.activeWebSiteId && s.enabled && s.accountBound !== false
+    );
+    const firstEnabledSite = sites.find((s) => s.enabled && s.accountBound !== false);
 
     return {
-      modelProfiles: profiles.length > 0 ? profiles : defaults.modelProfiles,
-      activeModelId: parsed.activeModelId || profiles[0]?.id || defaults.activeModelId,
+      modelProfiles: profiles,
+      activeModelId: activeModelExists ? (parsed.activeModelId as string) : (profiles[0]?.id || ''),
       webAiSites: sites,
       activeWebSiteId: activeWebExists
         ? (parsed.activeWebSiteId as string)
-        : (firstEnabled?.id || 'deepseek-web'),
+        : (firstEnabledSite?.id || ''),
       preferences: {
         ...defaults.preferences,
         ...(parsed.preferences || {}),
@@ -271,6 +290,7 @@ export function loadConfig(): WorkbenchConfig {
         minimizeToTray: parsed.preferences?.minimizeToTray ?? defaults.preferences.minimizeToTray,
         autoWideOnWebAi: parsed.preferences?.autoWideOnWebAi ?? defaults.preferences.autoWideOnWebAi,
         globalShortcut: parsed.preferences?.globalShortcut ?? defaults.preferences.globalShortcut,
+        defaultScope: parsed.preferences?.defaultScope ?? defaults.preferences.defaultScope,
       },
     };
   } catch {

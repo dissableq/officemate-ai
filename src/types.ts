@@ -1,4 +1,5 @@
 export type OfficeAppType = 'excel' | 'word' | 'ppt' | 'none';
+export type ContextScope = 'document' | 'selection';
 
 export interface WindowRect {
   left: number;
@@ -21,6 +22,26 @@ export interface OfficeWindowInfo {
 export interface PptShapeInfo {
   index: number;
   name: string;
+  text: string;
+  left?: number;
+  top?: number;
+  width?: number;
+  height?: number;
+  fontName?: string;
+  fontSize?: number;
+}
+
+export interface PptSlideOutlineItem {
+  index: number;
+  title: string;
+  summary: string;
+  shapeCount: number;
+}
+
+export interface WordParagraphOutlineItem {
+  index: number;
+  style: string;
+  isHeading: boolean;
   text: string;
 }
 
@@ -48,6 +69,12 @@ export interface OfficeContext {
   selectionAddress?: string;
   effectiveAddress?: string;
   usedRangeAddress?: string;
+  usedRowCount?: number;
+  usedColCount?: number;
+  sheetPreviewValues?: unknown[][] | null;
+  freezePanes?: boolean;
+  pageOrientation?: 'portrait' | 'landscape' | string;
+  chartCount?: number;
   startRow?: number;
   startCol?: number;
   rowCount?: number;
@@ -67,15 +94,24 @@ export interface OfficeContext {
   selectionStart?: number;
   selectionEnd?: number;
   paragraphCount?: number;
+  tableCount?: number;
+  sectionCount?: number;
+  pageCount?: number;
+  wordCount?: number;
   currentParagraphText?: string;
   cursorContext?: string;
+  documentOutline?: WordParagraphOutlineItem[];
+  documentPreview?: string;
 
   // PPT fields
   presentationName?: string;
   slideCount?: number;
   currentSlideIndex?: number;
   slideTitle?: string;
+  slideWidth?: number;
+  slideHeight?: number;
   shapes?: PptShapeInfo[];
+  slidesOutline?: PptSlideOutlineItem[];
   selectedText?: string;
   selectedShapeIndex?: number | null;
   selectedShapeName?: string;
@@ -155,6 +191,17 @@ export interface WebAiSite {
   partition: string;
   enabled: boolean;
   builtin?: boolean;
+  presetKey?: string;
+  accountBound?: boolean;
+}
+
+export interface WebAiPresetTemplate {
+  key: string;
+  name: string;
+  url: string;
+  partition: string;
+  hint: string;
+  badge?: string;
 }
 
 export interface WorkbenchPreferences {
@@ -166,6 +213,7 @@ export interface WorkbenchPreferences {
   minimizeToTray: boolean;
   autoWideOnWebAi: boolean;
   globalShortcut: string;
+  defaultScope?: ContextScope;
 }
 
 export interface WorkbenchConfig {
@@ -218,6 +266,15 @@ export interface WorkbenchAPI {
   getConfig: () => Promise<WorkbenchConfig>;
   saveConfig: (config: WorkbenchConfig) => Promise<WorkbenchConfig>;
   getModelPresets: () => Promise<ModelPresetTemplate[]>;
+  getWebAiPresets: () => Promise<WebAiPresetTemplate[]>;
+
+  // Web AI reverse-proxy session helpers
+  openWebAiLoginWindow: (args: {
+    name: string;
+    url: string;
+    partition: string;
+  }) => Promise<{ ok: boolean; loggedIn: boolean; cookieCount: number }>;
+  clearWebAiSession: (partition: string) => Promise<{ ok: boolean }>;
 
   // LLM operations
   fetchModels: (profile: ModelProfile) => Promise<{ ok: boolean; models: string[]; error?: string }>;

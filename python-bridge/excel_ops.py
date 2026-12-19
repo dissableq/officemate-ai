@@ -23,8 +23,16 @@ XL_TOP_TO_BOTTOM = 1
 XL_LEFT = -4131
 XL_CENTER = -4108
 XL_RIGHT = -4152
+XL_TOP = -4160
+XL_BOTTOM = -4107
+XL_PORTRAIT = 1
+XL_LANDSCAPE = 2
 XL_CONTINUOUS = 1
+XL_DOUBLE = -4119
 XL_THIN = 2
+XL_MEDIUM = -4138
+XL_PART = 2
+CM_TO_PT = 28.3465
 XL_SHIFT_UP = -4162
 XL_SHIFT_TO_LEFT = -4159
 XL_SHIFT_DOWN = -4121
@@ -298,7 +306,41 @@ def get_excel_context(app: Any = None) -> dict[str, Any]:
         except Exception:
             sheet_names = [str(ws.Name)]
 
-        used_addr = str(ws.UsedRange.Address).replace("$", "")
+        used_rng = ws.UsedRange
+        used_addr = str(used_rng.Address).replace("$", "")
+        used_rows = int(used_rng.Rows.Count)
+        used_cols = int(used_rng.Columns.Count)
+
+        sheet_preview_values: Optional[list[list[Any]]] = None
+        if eff_addr != used_addr and used_rows > 0 and used_cols > 0:
+            try:
+                pr = min(used_rows, 25)
+                pc = min(used_cols, 15)
+                preview_rng = ws.Range(
+                    ws.Cells(int(used_rng.Row), int(used_rng.Column)),
+                    ws.Cells(int(used_rng.Row) + pr - 1, int(used_rng.Column) + pc - 1),
+                )
+                sheet_preview_values = normalize_matrix(preview_rng.Value, pr, pc)
+            except Exception:
+                sheet_preview_values = None
+
+        freeze_panes = False
+        try:
+            freeze_panes = bool(xl.ActiveWindow.FreezePanes)
+        except Exception:
+            freeze_panes = False
+
+        page_orientation = "portrait"
+        try:
+            page_orientation = "landscape" if int(ws.PageSetup.Orientation) == XL_LANDSCAPE else "portrait"
+        except Exception:
+            page_orientation = "portrait"
+
+        chart_count = 0
+        try:
+            chart_count = int(ws.ChartObjects().Count)
+        except Exception:
+            chart_count = 0
 
         return {
             "app": "excel",
@@ -309,6 +351,12 @@ def get_excel_context(app: Any = None) -> dict[str, Any]:
             "selectionAddress": sel_addr,
             "effectiveAddress": eff_addr,
             "usedRangeAddress": used_addr,
+            "usedRowCount": used_rows,
+            "usedColCount": used_cols,
+            "sheetPreviewValues": sheet_preview_values,
+            "freezePanes": freeze_panes,
+            "pageOrientation": page_orientation,
+            "chartCount": chart_count,
             "startRow": start_row,
             "startCol": start_col,
             "rowCount": rows,
@@ -350,7 +398,7 @@ def resolve_target_range(
 
     if upper in ("", "SELECTION"):
         rng = eff_sel
-    elif upper == "USED_RANGE":
+    elif upper in ("USED_RANGE", "SHEET", "ALL", "WHOLE_SHEET"):
         rng = target_ws.UsedRange
     elif upper == "RIGHT_OF_SELECTION":
         sr = int(eff_sel.Row)
@@ -526,6 +574,11 @@ def restore_excel_snapshot(snap: dict[str, Any]) -> str:
             ws = wb.Worksheets(snap["sheetName"])
             ws.ChartObjects(snap["chartName"]).Delete()
             return f"已删除图表 {snap['chartName']}"
+
+        if kind == "excel_rename_sheet":
+            ws = wb.Worksheets(snap["newName"])
+            ws.Name = snap["oldName"]
+            return f"已将工作表恢复命名为「{snap['oldName']}」"
 
         return "未知的 Excel 撤销快照类型。"
     finally:
@@ -703,14 +756,43 @@ def execute_excel_action(action_type: str, params: dict[str, Any]) -> tuple[str,
                     align_val = align_map.get(str(params["align"]).lower())
                     if align_val is not None:
                         rng.HorizontalAlignment = align_val
+                if params.get("verticalAlign"):
+                    v_map = {"top": XL_TOP, "center": XL_CENTER, "middle": XL_CENTER, "bottom": XL_BOTTOM}
+                    v_val = v_map.get(str(params["verticalAlign"]).lower())
+                    if v_val is not None:
+                        rng.VerticalAlignment = v_val
+                if params.get("wrapText") is not None:
+                    rng.WrapText = bool(params["wrapText"])
+                if params.get("indentLevel") is not None:
+                    rng.IndentLevel = max(0, int(params["indentLevel"]))
+                if params.get("underline") is not None:
+                    rng.Font.Underline = 2 if params["underline"] else -4142
+                if params.get("strikethrough") is not None:
+                    rng.Font.Strikethrough = bool(params["strikethrough"])
                 if params.get("borders"):
-                    rng.Borders.LineStyle = XL_CONTINUOUS
-                    rng.Borders.Weight = XL_THIN
+                    b_style = str(params.get("borderStyle", "thin")).lower()
+                    if b_style == "none":
+                        rng.Borders.LineStyle = XL_COLOR_INDEX_NONE
+                    else:
+                        rng.Borders.LineStyle = XL_DOUBLE if b_style == "double" else XL_CONTINUOUS
+                        rng.Borders.Weight = XL_MEDIUM if b_style == "medium" else XL_THIN
+                        if params.get("borderColor"):
+                            rng.Borders.Color = hex_to_bgr_int(str(params["borderColor"]))
+                if params.get("rowHeight") is not None:
+                    rng.RowHeight = float(params["rowHeight"])
+                if params.get("colWidth") is not None:
+                    rng.ColumnWidth = float(params["colWidth"])
+                if params.get("merge") is True:
+                    rng.Merge()
+                elif params.get("merge") is False:
+                    rng.UnMerge()
                 if params.get("autoFit"):
                     rng.EntireColumn.AutoFit()
+                if params.get("autoFitRows"):
+                    rng.EntireRow.AutoFit()
 
                 addr = str(rng.Address).replace("$", "")
-                return f"已设置 {target_ws.Name}!{addr} 的格式样式", snapshots
+                return f"已设置 {target_ws.Name}!{addr} 的排版与格式样式", snapshots
 
             if action_type == "excel.conditional_highlight":
                 target_ws, rng = resolve_target_range(xl, ws, params.get("range"))
@@ -1038,6 +1120,347 @@ def execute_excel_action(action_type: str, params: dict[str, Any]) -> tuple[str,
                         return "已删除选区所在列", snapshots
                     rng.EntireRow.Delete(Shift=XL_SHIFT_UP)
                     return "已删除选区所在行", snapshots
+
+            if action_type == "excel.format_sheet":
+                target_ws, rng = resolve_target_range(xl, ws, params.get("range") or "USED_RANGE")
+                snapshots.append(capture_range_snapshot(target_ws, rng))
+
+                font_name = str(params.get("fontName") or "微软雅黑")
+                font_size = float(params.get("fontSize") or 10.5)
+                header_fill = str(params.get("headerFill") or "#1E3A8A")
+                header_font_color = str(params.get("headerFontColor") or "#FFFFFF")
+                zebra_color = params.get("zebraColor", "#F8FAFC")
+                border_color = str(params.get("borderColor") or "#CBD5E1")
+                header_height = float(params.get("headerRowHeight") or 26)
+                body_height = float(params.get("bodyRowHeight") or 21)
+
+                rng.Font.Name = font_name
+                rng.Font.Size = font_size
+                rng.VerticalAlignment = XL_CENTER
+                rng.Borders.LineStyle = XL_CONTINUOUS
+                rng.Borders.Weight = XL_THIN
+                try:
+                    rng.Borders.Color = hex_to_bgr_int(border_color)
+                except Exception:
+                    pass
+
+                rows_n = int(rng.Rows.Count)
+                cols_n = int(rng.Columns.Count)
+                if rows_n >= 1:
+                    hdr_rng = rng.Rows(1)
+                    hdr_rng.Font.Bold = True
+                    hdr_rng.Font.Color = hex_to_bgr_int(header_font_color)
+                    hdr_rng.Interior.Color = hex_to_bgr_int(header_fill)
+                    hdr_rng.HorizontalAlignment = XL_CENTER
+                    try:
+                        hdr_rng.RowHeight = header_height
+                    except Exception:
+                        pass
+
+                if rows_n >= 2:
+                    body_rng = target_ws.Range(
+                        rng.Cells(2, 1),
+                        rng.Cells(rows_n, cols_n),
+                    )
+                    try:
+                        body_rng.RowHeight = body_height
+                    except Exception:
+                        pass
+                    if zebra_color:
+                        z_bgr = hex_to_bgr_int(str(zebra_color))
+                        for r_i in range(3, rows_n + 1, 2):
+                            try:
+                                rng.Rows(r_i).Interior.Color = z_bgr
+                            except Exception:
+                                pass
+
+                if params.get("numberFormat") and rows_n >= 2:
+                    matrix = normalize_matrix(rng.Value, rows_n, cols_n)
+                    for c_i in range(cols_n):
+                        if any(_parse_number(matrix[r_i][c_i]) is not None for r_i in range(1, rows_n)):
+                            try:
+                                col_body = target_ws.Range(rng.Cells(2, c_i + 1), rng.Cells(rows_n, c_i + 1))
+                                col_body.NumberFormat = str(params["numberFormat"])
+                                col_body.HorizontalAlignment = XL_RIGHT
+                            except Exception:
+                                pass
+
+                if params.get("autoFit", True):
+                    rng.EntireColumn.AutoFit()
+                if params.get("freezeHeader", True):
+                    try:
+                        target_ws.Activate()
+                        xl.ActiveWindow.FreezePanes = False
+                        target_ws.Cells(int(rng.Row) + 1, int(rng.Column)).Select()
+                        xl.ActiveWindow.FreezePanes = True
+                    except Exception:
+                        pass
+                if params.get("autoFilter"):
+                    try:
+                        if not target_ws.AutoFilterMode:
+                            rng.AutoFilter()
+                    except Exception:
+                        pass
+
+                addr = str(rng.Address).replace("$", "")
+                return f"已完成整表 {target_ws.Name}!{addr} 一键排版美化", snapshots
+
+            if action_type == "excel.page_setup":
+                target_ws = ws
+                if params.get("sheetName"):
+                    target_ws = wb.Worksheets(str(params["sheetName"]))
+                ps = target_ws.PageSetup
+                orient = str(params.get("orientation") or "").lower().strip()
+                if orient == "landscape":
+                    ps.Orientation = XL_LANDSCAPE
+                elif orient == "portrait":
+                    ps.Orientation = XL_PORTRAIT
+
+                fit_w = params.get("fitToPagesWide")
+                fit_h = params.get("fitToPagesTall")
+                if fit_w is not None or fit_h is not None:
+                    ps.Zoom = False
+                    if fit_w is not None:
+                        ps.FitToPagesWide = int(fit_w)
+                    if fit_h is not None:
+                        ps.FitToPagesTall = False if int(fit_h) == 0 else int(fit_h)
+
+                margins = str(params.get("margins") or "").lower().strip()
+                margin_presets = {
+                    "normal": (1.9, 1.9, 1.8, 1.8),
+                    "narrow": (0.8, 0.8, 0.7, 0.7),
+                    "wide": (2.5, 2.5, 2.5, 2.5),
+                }
+                if margins in margin_presets:
+                    t_cm, b_cm, l_cm, r_cm = margin_presets[margins]
+                    ps.TopMargin = t_cm * CM_TO_PT
+                    ps.BottomMargin = b_cm * CM_TO_PT
+                    ps.LeftMargin = l_cm * CM_TO_PT
+                    ps.RightMargin = r_cm * CM_TO_PT
+
+                if params.get("printGridlines") is not None:
+                    ps.PrintGridlines = bool(params["printGridlines"])
+                if params.get("centerHorizontally") is not None:
+                    ps.CenterHorizontally = bool(params["centerHorizontally"])
+                if params.get("printTitleRows"):
+                    ps.PrintTitleRows = str(params["printTitleRows"])
+                if params.get("headerText") is not None:
+                    ps.CenterHeader = str(params["headerText"])
+                if params.get("footerText") is not None:
+                    ps.CenterFooter = str(params["footerText"])
+
+                snapshots.append({"kind": "noop", "reason": "页面打印设置已更新（可在 Excel 页面布局中调整）。"})
+                return f"已更新工作表「{target_ws.Name}」的打印与页面排版设置", snapshots
+
+            if action_type == "excel.freeze_panes":
+                target_ws = ws
+                if params.get("sheetName"):
+                    target_ws = wb.Worksheets(str(params["sheetName"]))
+                target_ws.Activate()
+                if params.get("unfreeze"):
+                    xl.ActiveWindow.FreezePanes = False
+                    return f"已取消工作表「{target_ws.Name}」的冻结窗格", snapshots
+                row = max(1, int(params.get("row", 2)))
+                col = max(1, int(params.get("col", 1)))
+                xl.ActiveWindow.FreezePanes = False
+                target_ws.Cells(row, col).Select()
+                xl.ActiveWindow.FreezePanes = True
+                return f"已冻结工作表「{target_ws.Name}」第 {row - 1} 行以上 / 第 {col - 1} 列以左窗格", snapshots
+
+            if action_type == "excel.merge_cells":
+                target_ws, rng = resolve_target_range(xl, ws, params.get("range"))
+                snapshots.append(capture_range_snapshot(target_ws, rng))
+                prev_alerts = xl.DisplayAlerts
+                try:
+                    xl.DisplayAlerts = False
+                    if params.get("unmerge"):
+                        rng.UnMerge()
+                        msg = f"已取消合并 {target_ws.Name}!{str(rng.Address).replace('$', '')}"
+                    else:
+                        rng.Merge()
+                        if params.get("center", True):
+                            rng.HorizontalAlignment = XL_CENTER
+                            rng.VerticalAlignment = XL_CENTER
+                        msg = f"已合并单元格 {target_ws.Name}!{str(rng.Address).replace('$', '')}"
+                finally:
+                    xl.DisplayAlerts = prev_alerts
+                return msg, snapshots
+
+            if action_type == "excel.set_dimensions":
+                target_ws, rng = resolve_target_range(xl, ws, params.get("range") or "USED_RANGE")
+                if params.get("rowHeight") is not None:
+                    rng.EntireRow.RowHeight = float(params["rowHeight"])
+                if params.get("colWidth") is not None:
+                    rng.EntireColumn.ColumnWidth = float(params["colWidth"])
+                if params.get("autoFitCols"):
+                    rng.EntireColumn.AutoFit()
+                if params.get("autoFitRows"):
+                    rng.EntireRow.AutoFit()
+                addr = str(rng.Address).replace("$", "")
+                return f"已调整 {target_ws.Name}!{addr} 的行高与列宽", snapshots
+
+            if action_type == "excel.auto_filter":
+                target_ws, rng = resolve_target_range(xl, ws, params.get("range") or "USED_RANGE")
+                enable = params.get("enable", True)
+                if enable is False:
+                    if target_ws.AutoFilterMode:
+                        target_ws.AutoFilterMode = False
+                    return f"已关闭工作表「{target_ws.Name}」的自动筛选", snapshots
+                if not target_ws.AutoFilterMode:
+                    rng.AutoFilter()
+                return f"已为 {target_ws.Name}!{str(rng.Address).replace('$', '')} 开启自动筛选", snapshots
+
+            if action_type == "excel.manage_sheet":
+                op = str(params.get("operation", "rename")).lower().strip()
+                target_name = params.get("sheetName")
+                target_ws = wb.Worksheets(str(target_name)) if target_name else ws
+                if op == "rename":
+                    new_name = str(params.get("newName") or "").strip()[:31]
+                    if not new_name:
+                        raise OfficeBridgeError("重命名工作表需要提供 newName。")
+                    old_name = str(target_ws.Name)
+                    target_ws.Name = new_name
+                    snapshots.append({"kind": "excel_rename_sheet", "oldName": old_name, "newName": new_name})
+                    return f"已将工作表「{old_name}」重命名为「{new_name}」", snapshots
+                if op == "activate":
+                    target_ws.Activate()
+                    return f"已切换到工作表「{target_ws.Name}」", snapshots
+                if op == "copy":
+                    target_ws.Copy(After=target_ws)
+                    copied = wb.ActiveSheet
+                    if params.get("newName"):
+                        copied.Name = str(params["newName"]).strip()[:31]
+                    snapshots.append({"kind": "excel_delete_sheet", "sheetName": str(copied.Name)})
+                    return f"已复制工作表并命名为「{copied.Name}」", snapshots
+                if op == "delete":
+                    if int(wb.Worksheets.Count) <= 1:
+                        raise OfficeBridgeError("工作簿至少需要保留一个工作表，无法删除。")
+                    del_name = str(target_ws.Name)
+                    prev_alerts = xl.DisplayAlerts
+                    try:
+                        xl.DisplayAlerts = False
+                        target_ws.Delete()
+                    finally:
+                        xl.DisplayAlerts = prev_alerts
+                    snapshots.append({"kind": "noop", "reason": f"已删除工作表「{del_name}」（不可自动恢复）。"})
+                    return f"已删除工作表「{del_name}」", snapshots
+                raise OfficeBridgeError(f"不支持的工作表管理操作: {op}")
+
+            if action_type == "excel.find_replace":
+                find_text = str(params.get("find") or "")
+                replace_with = str(params.get("replaceWith") or "")
+                if not find_text:
+                    raise OfficeBridgeError("excel.find_replace 需要提供查找内容 find。")
+                target_ws, rng = resolve_target_range(xl, ws, params.get("range") or "USED_RANGE")
+                snapshots.append(capture_range_snapshot(target_ws, rng))
+                rng.Replace(
+                    What=find_text,
+                    Replacement=replace_with,
+                    LookAt=XL_PART,
+                    MatchCase=bool(params.get("matchCase", False)),
+                )
+                addr = str(rng.Address).replace("$", "")
+                return f"已在 {target_ws.Name}!{addr} 完成查找替换「{find_text}」→「{replace_with}」", snapshots
+
+            if action_type == "excel.diagnose_formulas":
+                used = target_ws.UsedRange
+                vals = used.Value
+                forms = used.Formula
+                err_codes = {"#REF!", "#DIV/0!", "#N/A", "#VALUE!", "#NAME?", "#NUM!", "#NULL!"}
+                # Excel COM CVErr numeric mappings
+                cverr_map = {
+                    -2146826281: "#DIV/0!",
+                    -2146826246: "#N/A",
+                    -2146826259: "#NAME?",
+                    -2146826288: "#NULL!",
+                    -2146826252: "#NUM!",
+                    -2146826265: "#REF!",
+                    -2146826273: "#VALUE!",
+                }
+                if not isinstance(vals, tuple):
+                    vals = ((vals,),)
+                    forms = ((forms,),)
+                r0 = int(used.Row)
+                c0 = int(used.Column)
+                hits = []
+                for ri, row in enumerate(vals):
+                    row_t = row if isinstance(row, tuple) else (row,)
+                    frow_t = forms[ri] if ri < len(forms) and isinstance(forms[ri], tuple) else (forms[ri],) if ri < len(forms) else ()
+                    for ci, cell_val in enumerate(row_t):
+                        err = cverr_map.get(cell_val) if isinstance(cell_val, int) else (str(cell_val).strip() if str(cell_val).strip() in err_codes else None)
+                        if err:
+                            addr = str(target_ws.Cells(r0 + ri, c0 + ci).Address).replace("$", "")
+                            fml = str(frow_t[ci]) if ci < len(frow_t) else ""
+                            hits.append(f"{addr} ({err}): {fml}")
+                            if len(hits) >= 20:
+                                break
+                    if len(hits) >= 20:
+                        break
+                if not hits:
+                    return f"诊断完成：{target_ws.Name} 已用区域未发现公式错误。", snapshots
+                return f"在 {target_ws.Name} 发现 {len(hits)} 处公式错误：{'；'.join(hits[:8])}", snapshots
+
+            if action_type == "excel.create_pivot_table":
+                src_addr = str(params.get("sourceRange") or "USED_RANGE").strip()
+                src_rng = target_ws.UsedRange if src_addr.upper() == "USED_RANGE" else target_ws.Range(src_addr)
+                row_field = str(params.get("rowField") or "").strip()
+                val_field = str(params.get("valueField") or "").strip()
+                col_field = str(params.get("columnField") or "").strip()
+                pt_sheet = wb.Sheets.Add(After=target_ws)
+                pt_name = str(params.get("sheetName") or f"{target_ws.Name[:12]}_透视分析")[:31]
+                try:
+                    pt_sheet.Name = pt_name
+                except Exception:
+                    pass
+                cache = wb.PivotCaches().Create(SourceType=1, SourceData=src_rng)
+                pt = cache.CreatePivotTable(TableDestination=pt_sheet.Range("A3"), TableName=f"PT_{int(wb.Sheets.Count)}")
+                if row_field:
+                    rf = pt.PivotFields(row_field)
+                    rf.Orientation = 1  # xlRowField
+                if col_field:
+                    cf = pt.PivotFields(col_field)
+                    cf.Orientation = 2  # xlColumnField
+                if val_field:
+                    vf = pt.PivotFields(val_field)
+                    vf.Orientation = 4  # xlDataField
+                    vf.Function = -4157  # xlSum
+                pt_sheet.UsedRange.EntireColumn.AutoFit()
+                return f"已在新建工作表「{pt_sheet.Name}」生成数据透视表", snapshots
+            if action_type == "excel.cross_sheet_lookup":
+                lookup_sheet = str(params.get("lookupSheet") or "").strip()
+                key_col = str(params.get("keyColumn") or "A").strip().upper()
+                lookup_key_col = str(params.get("lookupKeyColumn") or "A").strip().upper()
+                return_col = str(params.get("returnColumn") or "B").strip().upper()
+                target_col = str(params.get("targetColumn") or "").strip().upper()
+                header_title = str(params.get("header") or "跨表匹配结果").strip()
+                if not lookup_sheet:
+                    raise OfficeBridgeError("excel.cross_sheet_lookup 需要提供源工作表名 lookupSheet。")
+                used = target_ws.UsedRange
+                r_first = int(used.Row)
+                r_last = r_first + int(used.Rows.Count) - 1
+                if not target_col:
+                    next_col_idx = int(used.Column) + int(used.Columns.Count)
+                    target_col = str(target_ws.Cells(1, next_col_idx).Address).split("$")[1]
+                dest_rng = target_ws.Range(f"{target_col}{r_first}:{target_col}{r_last}")
+                snapshots.append(capture_range_snapshot(target_ws, dest_rng))
+                target_ws.Range(f"{target_col}{r_first}").Value = header_title
+                safe_sheet = lookup_sheet.replace("'", "''")
+                for row_i in range(r_first + 1, r_last + 1):
+                    fml = (
+                        f"=IFERROR(XLOOKUP({key_col}{row_i},'{safe_sheet}'!${lookup_key_col}:${lookup_key_col},"
+                        f"'{safe_sheet}'!${return_col}:${return_col}),"")"
+                    )
+                    try:
+                        target_ws.Range(f"{target_col}{row_i}").Formula = fml
+                    except Exception:
+                        # 旧版 Excel 不支持 XLOOKUP 时回退到 INDEX/MATCH
+                        fallback_fml = (
+                            f"=IFERROR(INDEX('{safe_sheet}'!${return_col}:${return_col},"
+                            f"MATCH({key_col}{row_i},'{safe_sheet}'!${lookup_key_col}:${lookup_key_col},0)),"")"
+                        )
+                        target_ws.Range(f"{target_col}{row_i}").Formula = fallback_fml
+                target_ws.Columns(target_col).AutoFit()
+                return f"已在 {target_ws.Name}!{target_col}{r_first}:{target_col}{r_last} 写入跨表匹配公式", snapshots
 
             raise OfficeBridgeError(f"未知的 Excel 操作类型: {action_type}")
         finally:

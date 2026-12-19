@@ -4,6 +4,15 @@ function cleanBaseUrl(rawUrl: string): string {
   return (rawUrl || '').trim().replace(/\/+$/, '');
 }
 
+function cleanAnthropicBaseUrl(rawUrl: string): string {
+  return cleanBaseUrl(rawUrl).replace(/\/v1$/i, '');
+}
+
+function isFixedTempReasoningModel(model: string): boolean {
+  const m = (model || '').trim().toLowerCase();
+  return /^(o1|o3|o4)([-._]|$)/.test(m) || m.includes('/o1') || m.includes('/o3') || m.includes('/o4');
+}
+
 function buildEndpointCandidates(baseUrl: string, suffix: string): string[] {
   const clean = cleanBaseUrl(baseUrl);
   if (!clean) return [];
@@ -53,7 +62,7 @@ export async function fetchModels(profile: ModelProfile): Promise<{ ok: boolean;
   }
 
   if (profile.provider === 'anthropic') {
-    const url = `${baseUrl}/v1/models`;
+    const url = `${cleanAnthropicBaseUrl(baseUrl)}/v1/models`;
     try {
       const resp = await fetch(url, {
         method: 'GET',
@@ -127,7 +136,7 @@ export async function testModelConnection(
   const started = Date.now();
   try {
     if (profile.provider === 'anthropic') {
-      const resp = await fetch(`${baseUrl}/v1/messages`, {
+      const resp = await fetch(`${cleanAnthropicBaseUrl(baseUrl)}/v1/messages`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -150,21 +159,28 @@ export async function testModelConnection(
     }
 
     const candidates = buildEndpointCandidates(baseUrl, '/chat/completions');
+    const modelName = profile.model.trim();
+    const fixedTemp = isFixedTempReasoningModel(modelName);
     let lastErr = '连接失败';
     for (const url of candidates) {
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       if (profile.apiKey) {
         headers.Authorization = `Bearer ${profile.apiKey}`;
       }
+      const payload: Record<string, unknown> = {
+        model: modelName,
+        messages: [{ role: 'user', content: 'Reply OK' }],
+      };
+      if (fixedTemp) {
+        payload.max_completion_tokens = 32;
+      } else {
+        payload.max_tokens = 16;
+        payload.temperature = 0;
+      }
       const resp = await fetch(url, {
         method: 'POST',
         headers,
-        body: JSON.stringify({
-          model: profile.model.trim(),
-          messages: [{ role: 'user', content: 'Reply OK' }],
-          max_tokens: 16,
-          temperature: 0,
-        }),
+        body: JSON.stringify(payload),
         signal: AbortSignal.timeout(20000),
       });
       if (!resp.ok) {
@@ -204,7 +220,7 @@ export async function streamChatCompletion(
       .filter((m) => m.role !== 'system')
       .map((m) => ({ role: m.role, content: m.content }));
 
-    const resp = await fetch(`${baseUrl}/v1/messages`, {
+    const resp = await fetch(`${cleanAnthropicBaseUrl(baseUrl)}/v1/messages`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -230,10 +246,15 @@ export async function streamChatCompletion(
       try {
         const evt = JSON.parse(dataStr) as {
           type?: string;
-          delta?: { type?: string; text?: string };
+          delta?: { type?: string; text?: string; thinking?: string };
         };
-        if (evt.type === 'content_block_delta' && evt.delta?.text) {
-          onChunk(evt.delta.text, undefined);
+        if (evt.type === 'content_block_delta') {
+          if (evt.delta?.thinking) {
+            onChunk(undefined, evt.delta.thinking);
+          }
+          if (evt.delta?.text) {
+            onChunk(evt.delta.text, undefined);
+          }
         }
       } catch {
         // ignore partial keepalive frames
@@ -243,6 +264,8 @@ export async function streamChatCompletion(
   }
 
   const candidates = buildEndpointCandidates(baseUrl, '/chat/completions');
+  const modelName = profile.model.trim();
+  const fixedTemp = isFixedTempReasoningModel(modelName);
   let resp: Response | null = null;
   let lastErr = '连接模型接口失败';
   for (const url of candidates) {
@@ -250,15 +273,18 @@ export async function streamChatCompletion(
     if (profile.apiKey) {
       headers.Authorization = `Bearer ${profile.apiKey}`;
     }
+    const payload: Record<string, unknown> = {
+      model: modelName,
+      messages,
+      stream: true,
+    };
+    if (!fixedTemp) {
+      payload.temperature = profile.temperature ?? 0.2;
+    }
     const attempt = await fetch(url, {
       method: 'POST',
       headers,
-      body: JSON.stringify({
-        model: profile.model.trim(),
-        messages,
-        temperature: profile.temperature ?? 0.2,
-        stream: true,
-      }),
+      body: JSON.stringify(payload),
       signal,
     });
     if (attempt.ok) {
@@ -280,12 +306,13 @@ export async function streamChatCompletion(
     try {
       const evt = JSON.parse(dataStr) as {
         choices?: Array<{
-          delta?: { content?: string; reasoning_content?: string };
+          delta?: { content?: string; reasoning_content?: string; reasoning?: string };
         }>;
       };
       const delta = evt.choices?.[0]?.delta;
-      if (delta?.reasoning_content) {
-        onChunk(undefined, delta.reasoning_content);
+      const reasoning = delta?.reasoning_content || delta?.reasoning;
+      if (reasoning) {
+        onChunk(undefined, reasoning);
       }
       if (delta?.content) {
         onChunk(delta.content, undefined);
