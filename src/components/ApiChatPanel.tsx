@@ -8,7 +8,7 @@ import type {
   OfficeAppType,
   OfficeContext,
 } from '../types';
-import { parseAiResponseToActionPlan, stripOfficeActionBlocks } from '../utils/actionParser';
+import { parseAiResponseToActionPlan, splitThinkTags, stripOfficeActionBlocks } from '../utils/actionParser';
 import { buildApiSystemPrompt, serializeOfficeContext } from '../utils/promptBuilder';
 import { formatRedactionSummary, redactSensitiveText } from '../utils/privacyRedactor';
 import { ActionPreviewCard } from './ActionPreviewCard';
@@ -284,8 +284,11 @@ export function ApiChatPanel({
 
       streamAccRef.current.content += payload.delta || '';
       streamAccRef.current.reasoning += payload.reasoningDelta || '';
-      const fullContent = streamAccRef.current.content;
-      const fullReasoning = streamAccRef.current.reasoning;
+      const rawContent = streamAccRef.current.content;
+      const rawReasoning = streamAccRef.current.reasoning;
+      const split = splitThinkTags(rawContent);
+      const mergedReasoning = [rawReasoning.trim(), split.thinking].filter(Boolean).join('\n\n');
+      const fullContent = split.answer;
 
       const parsedPlan =
         payload.done && !payload.error
@@ -298,7 +301,7 @@ export function ApiChatPanel({
           return {
             ...m,
             content: fullContent,
-            reasoning: fullReasoning || undefined,
+            reasoning: mergedReasoning || undefined,
             error: payload.error,
             actionPlan: payload.done ? parsedPlan : m.actionPlan,
             actionStatus: parsedPlan ? 'pending' : m.actionStatus,
@@ -544,15 +547,18 @@ export function ApiChatPanel({
           </div>
         ) : (
           messages.map((msg) => {
+            const splitMsg = msg.role === 'assistant' ? splitThinkTags(msg.content) : { thinking: '', answer: msg.content };
+            const effectiveReasoning =
+              msg.reasoning || splitMsg.thinking || undefined;
             const displayContent = msg.actionPlan
-              ? stripOfficeActionBlocks(msg.content)
-              : msg.content;
+              ? stripOfficeActionBlocks(splitMsg.answer)
+              : splitMsg.answer;
             return (
               <div key={msg.id} className={`msg-item ${msg.role}`}>
-                {msg.reasoning && (
+                {effectiveReasoning && (
                   <details className="reasoning-box">
                     <summary>思考过程</summary>
-                    <div className="reasoning-body">{msg.reasoning}</div>
+                    <div className="reasoning-body">{effectiveReasoning}</div>
                   </details>
                 )}
 

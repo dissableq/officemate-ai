@@ -1425,6 +1425,7 @@ def execute_excel_action(action_type: str, params: dict[str, Any]) -> tuple[str,
                     pt_sheet.Name = pt_name
                 except Exception:
                     pass
+                snapshots.append({"kind": "excel_delete_sheet", "sheetName": str(pt_sheet.Name)})
                 cache = wb.PivotCaches().Create(SourceType=1, SourceData=src_rng)
                 pt = cache.CreatePivotTable(TableDestination=pt_sheet.Range("A3"), TableName=f"PT_{int(wb.Sheets.Count)}")
                 if row_field:

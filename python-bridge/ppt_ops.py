@@ -791,7 +791,7 @@ def execute_ppt_action(action_type: str, params: dict[str, Any]) -> tuple[str, l
             return " | ".join(parts), snapshots
 
         if action_type == "ppt.export_notes":
-            lines = [f"# {pres.Name} 演讲备注导出", ""]
+            items: list[str] = []
             total = int(pres.Slides.Count)
             count_with_notes = 0
             for s_idx in range(1, total + 1):
@@ -799,12 +799,13 @@ def execute_ppt_action(action_type: str, params: dict[str, Any]) -> tuple[str, l
                 note = _get_notes_text(sl).strip()
                 if note:
                     count_with_notes += 1
-                    lines.append(f"## 第 {s_idx} 页")
-                    lines.append(note)
-                    lines.append("")
+                    items.append(f"第 {s_idx} 页：{note}")
             if count_with_notes == 0:
                 return f"已扫描 {total} 页，暂未发现演讲者备注。", snapshots
-            return f"已整理 {count_with_notes}/{total} 页备注：{' | '.join(lines[2:8])}", snapshots
+            summary = f"已整理 {count_with_notes}/{total} 页备注：\n" + "\n".join(items)
+            if len(summary) > 2400:
+                summary = summary[:2400] + "\n…（内容较长已截断）"
+            return summary, snapshots
 
         raise OfficeBridgeError(f"未知的 PowerPoint 操作类型: {action_type}")
     except Exception as err:

@@ -1,10 +1,30 @@
 from __future__ import annotations
 
+import time
 from typing import Any
+import pywintypes
 
-from excel_ops import OfficeBridgeError, execute_excel_action, restore_excel_snapshot
+from excel_ops import OfficeBridgeError, _is_busy_com_error, execute_excel_action, restore_excel_snapshot
 from ppt_ops import execute_ppt_action, restore_ppt_snapshot
 from word_ops import execute_word_action, restore_word_snapshot
+
+
+def _call_with_busy_retry(fn: Any, *args: Any, max_retries: int = 3, base_delay: float = 0.18) -> Any:
+    """Retry transient Office COM 'call rejected by callee' busy errors with linear backoff."""
+    for attempt in range(max_retries + 1):
+        try:
+            return fn(*args)
+        except pywintypes.com_error as err:
+            if attempt < max_retries and _is_busy_com_error(err):
+                time.sleep(base_delay * (attempt + 1))
+                continue
+            raise
+        except OfficeBridgeError as err:
+            cause = err.__cause__
+            if attempt < max_retries and isinstance(cause, pywintypes.com_error) and _is_busy_com_error(cause):
+                time.sleep(base_delay * (attempt + 1))
+                continue
+            raise
 
 
 MAX_UNDO_BATCHES = 10
@@ -232,13 +252,13 @@ def execute_actions(actions: list[dict[str, Any]]) -> dict[str, Any]:
         action_id = action.get("id") or f"act_{idx}"
         try:
             if atype.startswith("excel."):
-                msg, snaps = execute_excel_action(atype, params)
+                msg, snaps = _call_with_busy_retry(execute_excel_action, atype, params)
                 domain = "excel"
             elif atype.startswith("word."):
-                msg, snaps = execute_word_action(atype, params)
+                msg, snaps = _call_with_busy_retry(execute_word_action, atype, params)
                 domain = "word"
             elif atype.startswith("ppt."):
-                msg, snaps = execute_ppt_action(atype, params)
+                msg, snaps = _call_with_busy_retry(execute_ppt_action, atype, params)
                 domain = "ppt"
             else:
                 raise OfficeBridgeError(f"不支持的操作类型: {atype}")

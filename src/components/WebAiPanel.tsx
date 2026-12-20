@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ClipboardCheck,
@@ -10,6 +10,8 @@ import {
   SendToBack,
   Sparkles,
   X,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import type {
   ActionExecuteItemResult,
@@ -68,19 +70,21 @@ const WEB_QUICK_PILLS: Record<OfficeAppType, Array<{ label: string; prompt: stri
   ],
 };
 
-const INJECT_PROMPT_SCRIPT = (promptText: string) => `
+const INJECT_PROMPT_SCRIPT = (promptText: string, autoSend = false) => `
 (() => {
   const text = ${JSON.stringify(promptText)};
+  const shouldSend = ${autoSend ? 'true' : 'false'};
   const candidates = Array.from(document.querySelectorAll('textarea, [contenteditable="true"]'))
     .filter((el) => {
       const rect = el.getBoundingClientRect();
       return rect.width > 80 && rect.height > 20 && el.offsetParent !== null;
     });
   if (candidates.length === 0) {
-    return { injected: false, reason: 'no_input' };
+    return { injected: false, sent: false, reason: 'no_input' };
   }
   const target = candidates[candidates.length - 1];
   target.focus();
+  let injected = false;
   if (target.tagName === 'TEXTAREA' || target.tagName === 'INPUT') {
     const proto = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')
       || Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value');
@@ -91,15 +95,36 @@ const INJECT_PROMPT_SCRIPT = (promptText: string) => `
     }
     target.dispatchEvent(new Event('input', { bubbles: true }));
     target.dispatchEvent(new Event('change', { bubbles: true }));
-    return { injected: true };
-  }
-  if (target.isContentEditable) {
+    injected = true;
+  } else if (target.isContentEditable) {
     document.execCommand('selectAll', false);
     document.execCommand('insertText', false, text);
     target.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }));
-    return { injected: true };
+    injected = true;
   }
-  return { injected: false, reason: 'unsupported_input' };
+  if (!injected) {
+    return { injected: false, sent: false, reason: 'unsupported_input' };
+  }
+  if (!shouldSend) {
+    return { injected: true, sent: false };
+  }
+  setTimeout(() => {
+    const btnSelectors = [
+      'button[type="submit"]:not([disabled])',
+      'button[aria-label*="发送"]:not([disabled])',
+      'button[aria-label*="Send"]:not([disabled])',
+      '[data-testid*="send"]:not([disabled])',
+    ];
+    for (const sel of btnSelectors) {
+      const btns = Array.from(document.querySelectorAll(sel)).filter((b) => b.offsetParent !== null);
+      if (btns.length > 0) {
+        btns[btns.length - 1].click();
+        return;
+      }
+    }
+    target.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
+  }, 180);
+  return { injected: true, sent: true };
 })();
 `;
 
@@ -184,6 +209,22 @@ export function WebAiPanel({
 
   const webviewRefs = useRef<Record<string, Electron.WebviewTag | null>>({});
   const [instruction, setInstruction] = useState('');
+  const [autoSend, setAutoSend] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('officemate_web_autosend') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [zoomFactor, setZoomFactor] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem('officemate_web_zoom'));
+      if (Number.isFinite(saved) && saved >= 0.75 && saved <= 1.25) return Number(saved.toFixed(2));
+    } catch {
+      // ignore
+    }
+    return 1;
+  });
   const [statusTip, setStatusTip] = useState<string>('');
   const [parsedPlan, setParsedPlan] = useState<ActionPlan | null>(null);
   const [planStatus, setPlanStatus] = useState<'pending' | 'applied' | 'failed' | 'undone'>('pending');
@@ -192,6 +233,46 @@ export function WebAiPanel({
   const activeWebview = currentSite ? webviewRefs.current[currentSite.id] : null;
   const appKey: OfficeAppType = context?.connected ? context.app : 'none';
   const quickPills = WEB_QUICK_PILLS[appKey] || WEB_QUICK_PILLS.none;
+
+  const applyZoomToView = (wv: Electron.WebviewTag | null, factor: number) => {
+    if (!wv) return;
+    try {
+      wv.setZoomFactor(factor);
+    } catch {
+      // ignore when webview is still initializing
+    }
+  };
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('officemate_web_zoom', String(zoomFactor));
+    } catch {
+      // ignore
+    }
+    Object.values(webviewRefs.current).forEach((wv) => applyZoomToView(wv, zoomFactor));
+  }, [zoomFactor]);
+
+  useEffect(() => {
+    const cleanups: Array<() => void> = [];
+    sites.forEach((site) => {
+      const wv = webviewRefs.current[site.id];
+      if (!wv) return;
+      const onReady = () => applyZoomToView(wv, zoomFactor);
+      wv.addEventListener('dom-ready', onReady);
+      cleanups.push(() => wv.removeEventListener('dom-ready', onReady));
+    });
+    return () => {
+      cleanups.forEach((fn) => fn());
+    };
+  }, [sites, zoomFactor]);
+
+  const changeZoom = (delta: number | 'reset') => {
+    if (delta === 'reset') {
+      setZoomFactor(1);
+      return;
+    }
+    setZoomFactor((prev) => Math.max(0.75, Math.min(1.25, Number((prev + delta).toFixed(2)))));
+  };
 
   const handleReloginCurrent = async () => {
     if (!currentSite) return;
@@ -228,10 +309,12 @@ export function WebAiPanel({
     try {
       activeWebview.focus();
       const res = (await activeWebview.executeJavaScript(
-        INJECT_PROMPT_SCRIPT(fullPrompt),
+        INJECT_PROMPT_SCRIPT(fullPrompt, autoSend),
         true
-      )) as { injected?: boolean } | null;
-      if (res?.injected) {
+      )) as { injected?: boolean; sent?: boolean } | null;
+      if (res?.injected && res?.sent) {
+        setStatusTip('已填入文档上下文并尝试自动发送（如未发出请按回车）。回复完成后点击「2. 解析网页回复」。');
+      } else if (res?.injected) {
         setStatusTip('已将当前文档上下文与指令填入网页输入框（并同步剪贴板），请按回车或点击发送！');
       } else {
         setStatusTip('网页当前未定位到输入框，提示词已复制到剪贴板，请直接 Ctrl+V 粘贴发送。');
@@ -311,7 +394,23 @@ export function WebAiPanel({
           </button>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: '3px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '3px', flexShrink: 0 }}>
+          <div className="webai-zoom-group" title="调整网页缩放比例（75%–125%）">
+            <button type="button" className="icon-btn" onClick={() => changeZoom(-0.1)} title="缩小网页">
+              <ZoomOut size={12} />
+            </button>
+            <button
+              type="button"
+              className="webai-zoom-val"
+              onClick={() => changeZoom('reset')}
+              title="点击重置为 100%"
+            >
+              {Math.round(zoomFactor * 100)}%
+            </button>
+            <button type="button" className="icon-btn" onClick={() => changeZoom(0.1)} title="放大网页">
+              <ZoomIn size={12} />
+            </button>
+          </div>
           <button
             type="button"
             className="icon-btn"
@@ -402,6 +501,25 @@ export function WebAiPanel({
               }
             }}
           />
+          <label
+            style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '11px', color: 'var(--text-secondary)', cursor: 'pointer', whiteSpace: 'nowrap' }}
+            title="填入文档指令后尝试自动点击网页发送按钮（默认关闭，更稳妥）"
+          >
+            <input
+              type="checkbox"
+              checked={autoSend}
+              onChange={(e) => {
+                const next = e.target.checked;
+                setAutoSend(next);
+                try {
+                  localStorage.setItem('officemate_web_autosend', next ? '1' : '0');
+                } catch {
+                  // ignore
+                }
+              }}
+            />
+            <span>自动发送</span>
+          </label>
           <label
             style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '11px', color: 'var(--text-secondary)', cursor: 'pointer', whiteSpace: 'nowrap' }}
             title="发送给网页 AI 前在本地自动脱敏手机号、身份证号、银行卡号与邮箱"

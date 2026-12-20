@@ -1,6 +1,7 @@
 export type OfficeAppType = 'excel' | 'word' | 'ppt' | 'none';
 export type ContextScope = 'document' | 'selection';
 export type DockSide = 'right' | 'left';
+export type ThemeMode = 'system' | 'light' | 'dark';
 
 export interface WindowRect {
   left: number;
@@ -218,6 +219,18 @@ export interface WorkbenchPreferences {
   globalShortcut: string;
   defaultScope?: ContextScope;
   redactBeforeSend?: boolean;
+  themeMode?: ThemeMode;
+}
+
+export interface UpdateCheckResult {
+  ok: boolean;
+  currentVersion: string;
+  latestVersion?: string;
+  hasUpdate?: boolean;
+  releaseUrl?: string;
+  downloadUrl?: string;
+  releaseNotes?: string;
+  error?: string;
 }
 
 export interface WindowUiState {
@@ -309,6 +322,8 @@ export interface WorkbenchAPI {
   readClipboardText: () => Promise<string>;
   writeClipboardText: (text: string) => Promise<void>;
   openExternalUrl: (url: string) => Promise<void>;
+  getAppVersion: () => Promise<string>;
+  checkForUpdates: () => Promise<UpdateCheckResult>;
 }
 
 declare global {

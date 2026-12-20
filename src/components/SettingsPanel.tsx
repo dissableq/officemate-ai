@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import {
   Check,
+  Download,
   Eye,
   EyeOff,
   Globe,
@@ -15,6 +16,8 @@ import {
 import type {
   ModelPresetTemplate,
   ModelProfile,
+  ThemeMode,
+  UpdateCheckResult,
   WebAiPresetTemplate,
   WebAiSite,
   WorkbenchConfig,
@@ -70,6 +73,31 @@ export function SettingsPanel({
   const [customSiteName, setCustomSiteName] = useState('');
   const [customSiteUrl, setCustomSiteUrl] = useState('');
   const [webFeedback, setWebFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const [appVersion, setAppVersion] = useState('');
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
+
+  useEffect(() => {
+    void window.workbenchAPI
+      .getAppVersion()
+      .then((v) => setAppVersion(v))
+      .catch(() => {});
+  }, []);
+
+  const handleCheckUpdate = async () => {
+    setCheckingUpdate(true);
+    try {
+      const res = await window.workbenchAPI.checkForUpdates();
+      setUpdateResult(res);
+      if (res.ok && res.hasUpdate && res.latestVersion) {
+        onNotify?.(`发现新版本 v${res.latestVersion}`);
+      } else if (res.ok) {
+        onNotify?.(`当前已是最新版本 v${res.currentVersion}`);
+      }
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
 
   useEffect(() => {
     if (initialFocus === 'api') {
@@ -870,6 +898,31 @@ export function SettingsPanel({
         </label>
 
         <div className="check-row">
+          <span>界面主题</span>
+          <div className="safety-toggle">
+            {([
+              { value: 'system', label: '跟随系统' },
+              { value: 'light', label: '浅色' },
+              { value: 'dark', label: '深色' },
+            ] as Array<{ value: ThemeMode; label: string }>).map((opt) => (
+              <button
+                key={opt.value}
+                type="button"
+                className={`safety-opt ${(config.preferences.themeMode || 'system') === opt.value ? 'active' : ''}`}
+                onClick={() =>
+                  void onSaveConfig({
+                    ...config,
+                    preferences: { ...config.preferences, themeMode: opt.value },
+                  })
+                }
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="check-row">
           <span>停靠方向</span>
           <div className="safety-toggle">
             <button
@@ -947,6 +1000,54 @@ export function SettingsPanel({
             }
           />
         </label>
+      </section>
+
+      <section className="settings-section">
+        <h3>
+          <span>关于与版本更新</span>
+          <button
+            type="button"
+            className="mini-btn"
+            disabled={checkingUpdate}
+            onClick={() => void handleCheckUpdate()}
+          >
+            <RefreshCw size={12} />
+            <span>{checkingUpdate ? '检查中...' : '检查更新'}</span>
+          </button>
+        </h3>
+
+        <div className="check-row" style={{ cursor: 'default' }}>
+          <span>当前版本</span>
+          <span style={{ fontFamily: 'var(--font-mono)', fontSize: '12px', color: 'var(--text-secondary)' }}>
+            {appVersion ? `v${appVersion}` : '读取中...'}
+          </span>
+        </div>
+
+        {updateResult && (
+          <div className={`update-banner ${!updateResult.ok ? 'error' : ''}`}>
+            <span>
+              {!updateResult.ok
+                ? updateResult.error || '检查更新失败'
+                : updateResult.hasUpdate && updateResult.latestVersion
+                  ? `发现新版本 v${updateResult.latestVersion}（当前 v${updateResult.currentVersion}）`
+                  : `当前已是最新版本 v${updateResult.currentVersion}`}
+            </span>
+            {updateResult.ok && updateResult.hasUpdate && (updateResult.downloadUrl || updateResult.releaseUrl) && (
+              <button
+                type="button"
+                className="mini-btn primary"
+                onClick={() =>
+                  void window.workbenchAPI.openExternalUrl(
+                    updateResult.downloadUrl || updateResult.releaseUrl || ''
+                  )
+                }
+              >
+                <Download size={12} />
+                <span>下载新版安装包</span>
+              </button>
+            )}
+          </div>
+        )}
       </section>
     </div>
   );

@@ -1,9 +1,64 @@
 import type { ActionPlan, OfficeAction, OfficeAppType } from '../types';
 
+export function splitThinkTags(raw: string): { thinking: string; answer: string } {
+  const input = raw || '';
+  const thinkParts: string[] = [];
+  let answer = input.replace(/<think>([\s\S]*?)<\/think>/gi, (_m, inner: string) => {
+    const trimmed = inner.trim();
+    if (trimmed) thinkParts.push(trimmed);
+    return '';
+  });
+
+  // Handle unclosed <think> tag during live streaming
+  const openMatch = /<think>/i.exec(answer);
+  if (openMatch && openMatch.index !== undefined) {
+    const tail = answer.slice(openMatch.index + openMatch[0].length).trim();
+    if (tail) thinkParts.push(tail);
+    answer = answer.slice(0, openMatch.index);
+  }
+
+  return {
+    thinking: thinkParts.join('\n\n').trim(),
+    answer: answer.trim(),
+  };
+}
+
+function stripJsonLineComments(raw: string): string {
+  let out = '';
+  let inStr = false;
+  let escape = false;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    const next = raw[i + 1];
+    if (inStr) {
+      out += ch;
+      if (escape) {
+        escape = false;
+      } else if (ch === '\\') {
+        escape = true;
+      } else if (ch === '"') {
+        inStr = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inStr = true;
+      out += ch;
+      continue;
+    }
+    if (ch === '/' && next === '/') {
+      while (i < raw.length && raw[i] !== '\n') i++;
+      if (i < raw.length && raw[i] === '\n') out += '\n';
+      continue;
+    }
+    out += ch;
+  }
+  return out;
+}
+
 function sanitizeRelaxedJson(raw: string): string {
-  // Strip single-line // comments outside strings & trailing commas before } or ]
-  return raw
-    .replace(/^\uFEFF/, '')
+  // Strip BOM, single-line // comments outside strings, and trailing commas before } or ]
+  return stripJsonLineComments(raw.replace(/^\uFEFF/, ''))
     .replace(/,\s*([}\]])/g, '$1')
     .trim();
 }
@@ -171,7 +226,7 @@ export function parseAiResponseToActionPlan(
   activeApp: OfficeAppType = 'excel',
   allowTextFallback = false
 ): ActionPlan | null {
-  const text = (rawText || '').trim();
+  const text = splitThinkTags(rawText || '').answer.trim();
   if (!text) return null;
 
   // 1. Prioritize fenced ```office-actions``` or ```json``` blocks (last match first if multiple)
@@ -314,7 +369,8 @@ export function parseAiResponseToActionPlan(
 }
 
 export function stripOfficeActionBlocks(content: string): string {
-  return content
+  return splitThinkTags(content)
+    .answer
     .replace(/```office-actions[\s\S]*?```/gi, '')
     .replace(/```json\s*\r?\n[\s\S]*?"actions"[\s\S]*?```/gi, '')
     .trim();

@@ -66,6 +66,8 @@ const api: WorkbenchAPI = {
   readClipboardText: () => ipcRenderer.invoke('util:readClipboard'),
   writeClipboardText: (text: string) => ipcRenderer.invoke('util:writeClipboard', text),
   openExternalUrl: (url: string) => ipcRenderer.invoke('util:openExternal', url),
+  getAppVersion: () => ipcRenderer.invoke('app:getVersion'),
+  checkForUpdates: () => ipcRenderer.invoke('app:checkUpdate'),
 };
 
 contextBridge.exposeInMainWorld('workbenchAPI', api);

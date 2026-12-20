@@ -53,6 +53,15 @@ export function ActionPreviewCard({
   };
 
   const selectedActions = plan.actions.filter((act, idx) => selectedIds[act.id || `idx_${idx}`]);
+  const allSelected = plan.actions.length > 0 && selectedActions.length === plan.actions.length;
+
+  const toggleAll = () => {
+    const next: Record<string, boolean> = {};
+    plan.actions.forEach((act, idx) => {
+      next[act.id || `idx_${idx}`] = !allSelected;
+    });
+    setSelectedIds(next);
+  };
 
   const handleApplyClick = async () => {
     if (selectedActions.length === 0 || applying) return;
@@ -68,7 +77,19 @@ export function ActionPreviewCard({
     <div className="action-card">
       <div className="action-card-header">
         <span className="action-card-title">{plan.summary}</span>
-        {plan.sourceLabel && <span className="action-source-tag">{plan.sourceLabel}</span>}
+        <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
+          {plan.actions.length >= 2 && status !== 'applied' && (
+            <button
+              type="button"
+              className="mini-btn"
+              style={{ height: '22px', padding: '0 7px', fontSize: '10.5px' }}
+              onClick={toggleAll}
+            >
+              {allSelected ? '取消全选' : '全选'}
+            </button>
+          )}
+          {plan.sourceLabel && <span className="action-source-tag">{plan.sourceLabel}</span>}
+        </div>
       </div>
 
       <div className="action-list">
@@ -93,6 +114,15 @@ export function ActionPreviewCard({
                   <span className={`risk-pill risk-${risk}`}>{RISK_LABEL[risk]}</span>
                   <span>{act.type}</span>
                 </div>
+                {act.params && Object.keys(act.params).length > 0 && (
+                  <details
+                    className="action-params-details"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <summary onClick={(e) => e.stopPropagation()}>查看参数</summary>
+                    <pre className="action-params-pre">{JSON.stringify(act.params, null, 2)}</pre>
+                  </details>
+                )}
               </div>
             </label>
           );

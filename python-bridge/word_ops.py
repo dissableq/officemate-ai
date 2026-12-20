@@ -1089,13 +1089,18 @@ def execute_word_action(action_type: str, params: dict[str, Any]) -> tuple[str, 
             if total_comments == 0:
                 return f"当前文档「{doc.Name}」暂无审阅批注。", snapshots
             items = []
-            for idx in range(1, min(total_comments, 50) + 1):
+            for idx in range(1, min(total_comments, 30) + 1):
                 cm = doc.Comments(idx)
                 author = str(getattr(cm, "Author", "") or "审阅人").strip()
                 scope_txt = str(getattr(cm.Scope, "Text", "") or "").replace("\r", " ").strip()[:60]
                 body_txt = str(getattr(cm.Range, "Text", "") or "").replace("\r", " ").strip()
                 items.append(f"{idx}. [{author}] 「{scope_txt}」→ {body_txt}")
-            return f"已提取 {total_comments} 条批注：" + " | ".join(items[:10]), snapshots
+            summary = f"已提取 {total_comments} 条批注：\n" + "\n".join(items)
+            if len(summary) > 2400:
+                summary = summary[:2400] + "\n…（内容较长已截断）"
+            elif total_comments > 30:
+                summary += f"\n…（其余 {total_comments - 30} 条已省略）"
+            return summary, snapshots
 
         raise OfficeBridgeError(f"未知的 Word 操作类型: {action_type}")
     except Exception as err:

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Command, Search, X } from 'lucide-react';
+import type { OfficeAppType } from '../types';
 
 export interface PaletteCommand {
   id: string;
@@ -7,19 +8,22 @@ export interface PaletteCommand {
   title: string;
   subtitle?: string;
   keywords?: string;
+  app?: OfficeAppType;
   run: () => void;
 }
 
 interface CommandPaletteProps {
   open: boolean;
   commands: PaletteCommand[];
+  activeApp?: OfficeAppType;
   onClose: () => void;
 }
 
-export function CommandPalette({ open, commands, onClose }: CommandPaletteProps) {
+export function CommandPalette({ open, commands, activeApp = 'none', onClose }: CommandPaletteProps) {
   const [query, setQuery] = useState('');
   const [activeIdx, setActiveIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   useEffect(() => {
     if (open) {
@@ -31,16 +35,29 @@ export function CommandPalette({ open, commands, onClose }: CommandPaletteProps)
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return commands;
-    return commands.filter((cmd) => {
-      const hay = `${cmd.group} ${cmd.title} ${cmd.subtitle || ''} ${cmd.keywords || ''}`.toLowerCase();
-      return hay.includes(q);
+    const matched = !q
+      ? commands
+      : commands.filter((cmd) => {
+          const hay = `${cmd.group} ${cmd.title} ${cmd.subtitle || ''} ${cmd.keywords || ''}`.toLowerCase();
+          return hay.includes(q);
+        });
+    if (!activeApp || activeApp === 'none') return matched;
+    return [...matched].sort((a, b) => {
+      const aMatch = a.app === activeApp ? 0 : 1;
+      const bMatch = b.app === activeApp ? 0 : 1;
+      return aMatch - bMatch;
     });
-  }, [commands, query]);
+  }, [commands, query, activeApp]);
 
   useEffect(() => {
     setActiveIdx(0);
   }, [query]);
+
+  useEffect(() => {
+    if (open && itemRefs.current[activeIdx]) {
+      itemRefs.current[activeIdx]?.scrollIntoView({ block: 'nearest' });
+    }
+  }, [activeIdx, open]);
 
   if (!open) return null;
 
@@ -63,7 +80,7 @@ export function CommandPalette({ open, commands, onClose }: CommandPaletteProps)
           <input
             ref={inputRef}
             className="palette-input"
-            placeholder="输入命令名快速执行（排版、诊断、修订、批注、切换视图…）"
+            placeholder="输入命令名快速执行（排版、分屏、主题、更新、诊断…）"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
@@ -91,19 +108,26 @@ export function CommandPalette({ open, commands, onClose }: CommandPaletteProps)
           {filtered.length === 0 ? (
             <div className="palette-empty">未找到匹配的命令</div>
           ) : (
-            filtered.map((cmd, idx) => (
-              <button
-                key={cmd.id}
-                type="button"
-                className={`palette-item ${idx === activeIdx ? 'active' : ''}`}
-                onMouseEnter={() => setActiveIdx(idx)}
-                onClick={() => execute(cmd)}
-              >
-                <span className="palette-group">{cmd.group}</span>
-                <span className="palette-title">{cmd.title}</span>
-                {cmd.subtitle && <span className="palette-sub">{cmd.subtitle}</span>}
-              </button>
-            ))
+            filtered.map((cmd, idx) => {
+              const isCurrentApp = activeApp !== 'none' && cmd.app === activeApp;
+              return (
+                <button
+                  key={cmd.id}
+                  ref={(el) => {
+                    itemRefs.current[idx] = el;
+                  }}
+                  type="button"
+                  className={`palette-item ${idx === activeIdx ? 'active' : ''}`}
+                  onMouseEnter={() => setActiveIdx(idx)}
+                  onClick={() => execute(cmd)}
+                >
+                  <span className="palette-group">{cmd.group}</span>
+                  <span className="palette-title">{cmd.title}</span>
+                  {isCurrentApp && <span className="palette-current-tag">当前</span>}
+                  {cmd.subtitle && <span className="palette-sub">{cmd.subtitle}</span>}
+                </button>
+              );
+            })
           )}
         </div>
 

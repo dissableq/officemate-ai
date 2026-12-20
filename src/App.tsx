@@ -24,6 +24,7 @@ import type {
   ModelPresetTemplate,
   OfficeAction,
   OfficeContext,
+  ThemeMode,
   WebAiPresetTemplate,
   WindowUiState,
   WorkbenchConfig,
@@ -88,6 +89,25 @@ export function App() {
   const hasWebSites = readyWebSites.length > 0;
   const hasAnyProvider = hasApiModels || hasWebSites;
   const contextScope: ContextScope = config?.preferences.defaultScope || 'document';
+  const themeMode: ThemeMode =
+    config?.preferences.themeMode === 'dark' || config?.preferences.themeMode === 'light'
+      ? config.preferences.themeMode
+      : 'system';
+
+  useEffect(() => {
+    const applyDomTheme = () => {
+      const isDark =
+        themeMode === 'dark' ||
+        (themeMode === 'system' && window.matchMedia?.('(prefers-color-scheme: dark)').matches);
+      document.documentElement.dataset.theme = isDark ? 'dark' : 'light';
+    };
+    applyDomTheme();
+    if (themeMode !== 'system' || !window.matchMedia) return;
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const handler = () => applyDomTheme();
+    mq.addEventListener('change', handler);
+    return () => mq.removeEventListener('change', handler);
+  }, [themeMode]);
   const redactBeforeSend: boolean =
     config?.preferences.redactBeforeSend !== undefined
       ? Boolean(config.preferences.redactBeforeSend)
@@ -331,6 +351,36 @@ export function App() {
     }
   };
 
+  const handleCycleTheme = async () => {
+    if (!config) return;
+    const order: ThemeMode[] = ['system', 'light', 'dark'];
+    const curIdx = order.indexOf(themeMode);
+    const nextTheme = order[(curIdx + 1) % order.length];
+    await updateConfig({
+      ...config,
+      preferences: { ...config.preferences, themeMode: nextTheme },
+    });
+    const labelMap: Record<ThemeMode, string> = {
+      system: '跟随系统',
+      light: '浅色模式',
+      dark: '深色模式',
+    };
+    showToast(`界面主题已切换为：${labelMap[nextTheme]}`, 'info');
+  };
+
+  const handleCheckUpdateCommand = async () => {
+    showToast('正在检查最新版本...', 'info');
+    const res = await window.workbenchAPI.checkForUpdates();
+    if (!res.ok) {
+      showToast(res.error || '检查更新失败，请稍后重试', 'error');
+    } else if (res.hasUpdate && res.latestVersion) {
+      showToast(`发现新版本 v${res.latestVersion}（当前 v${res.currentVersion}），可前往「账号与设置」底部下载安装`, 'success');
+      setActiveTab('settings');
+    } else {
+      showToast(`当前已是最新版本 v${res.currentVersion}`, 'success');
+    }
+  };
+
   const officeApp = context?.connected ? context.app : 'none';
 
   useEffect(() => {
@@ -348,6 +398,7 @@ export function App() {
     {
       id: 'excel-format',
       group: 'Excel',
+      app: 'excel',
       title: '商务美化整张工作表',
       keywords: 'excel format sheet beautify 排版 美化',
       run: () => void handleExecuteActions([{ type: 'excel.format_sheet', title: '商务美化整表', params: { range: 'USED_RANGE', style: 'business', freezeHeader: true, autoFilter: true, autoFit: true } }]),
@@ -355,6 +406,7 @@ export function App() {
     {
       id: 'excel-print',
       group: 'Excel',
+      app: 'excel',
       title: '横向一页宽打印排版',
       keywords: 'excel print landscape page setup 打印 横向',
       run: () => void handleExecuteActions([{ type: 'excel.page_setup', title: '横向一页宽打印', params: { orientation: 'landscape', fitToPagesWide: 1, fitToPagesTall: 0, margins: 'narrow', centerHorizontally: true, printGridlines: true, printTitleRows: '$1:$1' } }]),
@@ -362,6 +414,7 @@ export function App() {
     {
       id: 'excel-diag',
       group: 'Excel',
+      app: 'excel',
       title: '公式报错诊断 (#REF/#DIV/0/#N/A)',
       keywords: 'excel diagnose formula error 诊断 报错',
       run: () => void handleExecuteActions([{ type: 'excel.diagnose_formulas', title: '公式报错诊断', params: {} }]),
@@ -369,6 +422,7 @@ export function App() {
     {
       id: 'word-biz',
       group: 'Word',
+      app: 'word',
       title: '商务一键智能排版',
       keywords: 'word typeset business 排版',
       run: () => void handleExecuteActions([{ type: 'word.auto_typeset', title: '商务一键排版', params: { preset: 'business', addPageNumbers: true, formatTables: true } }]),
@@ -376,6 +430,7 @@ export function App() {
     {
       id: 'word-track',
       group: 'Word',
+      app: 'word',
       title: '开启 Word 修订留痕模式',
       keywords: 'word track changes revisions 修订',
       run: () => void handleExecuteActions([{ type: 'word.set_track_changes', title: '开启修订模式', params: { enabled: true } }]),
@@ -383,6 +438,7 @@ export function App() {
     {
       id: 'word-comments',
       group: 'Word',
+      app: 'word',
       title: '提取并汇总全文批注',
       keywords: 'word export comments 批注 导出',
       run: () => void handleExecuteActions([{ type: 'word.export_comments', title: '提取全文批注', params: {} }]),
@@ -390,6 +446,7 @@ export function App() {
     {
       id: 'ppt-typeset',
       group: 'PPT',
+      app: 'ppt',
       title: '全套 PPT 商务蓝统一排版',
       keywords: 'ppt typeset theme 排版',
       run: () => void handleExecuteActions([{ type: 'ppt.auto_typeset', title: '全套商务蓝排版', params: { theme: 'corporate_blue' } }]),
@@ -397,6 +454,7 @@ export function App() {
     {
       id: 'ppt-audit',
       group: 'PPT',
+      app: 'ppt',
       title: 'PPT 字体与空白页一致性体检',
       keywords: 'ppt audit consistency 体检 检查',
       run: () => void handleExecuteActions([{ type: 'ppt.audit_consistency', title: 'PPT 一致性体检', params: {} }]),
@@ -456,6 +514,20 @@ export function App() {
       title: config?.preferences.alwaysOnTop ? '取消窗口始终置顶' : '开启窗口始终置顶',
       keywords: 'pin top always 置顶',
       run: () => void handleToggleTop(),
+    },
+    {
+      id: 'sys-theme',
+      group: '视图',
+      title: '切换浅色 / 深色 / 跟随系统主题',
+      keywords: 'theme dark light system 主题 深色 浅色 夜间',
+      run: () => void handleCycleTheme(),
+    },
+    {
+      id: 'sys-update',
+      group: '系统',
+      title: '检查 OfficeMate AI 版本更新',
+      keywords: 'update version release 更新 版本 检查',
+      run: () => void handleCheckUpdateCommand(),
     },
     {
       id: 'sys-settings',
@@ -624,7 +696,12 @@ export function App() {
         </nav>
       </div>
 
-      <CommandPalette open={paletteOpen} commands={paletteCommands} onClose={() => setPaletteOpen(false)} />
+      <CommandPalette
+        open={paletteOpen}
+        commands={paletteCommands}
+        activeApp={officeApp}
+        onClose={() => setPaletteOpen(false)}
+      />
 
       {toast && (
         <div className={`toast-banner toast-${toast.tone}`}>

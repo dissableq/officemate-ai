@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard, globalShortcut, ipcMain, Menu, nativeImage, screen, session, shell, Tray } from 'electron';
+import { app, BrowserWindow, clipboard, globalShortcut, ipcMain, Menu, nativeImage, nativeTheme, screen, session, shell, Tray } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import type {
@@ -9,7 +9,9 @@ import type {
   OfficeAction,
   OfficeContext,
   OfficeWindowInfo,
+  ThemeMode,
   UndoResponse,
+  UpdateCheckResult,
   WindowUiState,
   WorkbenchConfig,
 } from '../src/types';
@@ -284,8 +286,27 @@ function resolveAppIconPath(): string | undefined {
   return candidates.find((p) => p && fs.existsSync(p));
 }
 
+function applyThemeSource(mode?: ThemeMode): void {
+  const normalized: ThemeMode = mode === 'dark' || mode === 'light' ? mode : 'system';
+  nativeTheme.themeSource = normalized;
+}
+
+function isNewerVersion(latest: string, current: string): boolean {
+  const parse = (v: string): [number, number, number] => {
+    const parts = v.replace(/^v/i, '').trim().split('.').map((n) => Number.parseInt(n, 10) || 0);
+    return [parts[0] || 0, parts[1] || 0, parts[2] || 0];
+  };
+  const a = parse(latest);
+  const b = parse(current);
+  for (let i = 0; i < 3; i++) {
+    if (a[i] !== b[i]) return a[i] > b[i];
+  }
+  return false;
+}
+
 function createMainWindow(): void {
   const cfg = getConfigSafe();
+  applyThemeSource(cfg.preferences.themeMode);
   const primaryWork = screen.getPrimaryDisplay().workArea;
   const initWidth = getTargetWidth(cfg.preferences.wideMode);
   const initHeight = Math.min(DEFAULT_HEIGHT, primaryWork.height - 24);
@@ -302,7 +323,7 @@ function createMainWindow(): void {
     frame: false,
     icon: resolveAppIconPath(),
     alwaysOnTop: cfg.preferences.alwaysOnTop,
-    backgroundColor: '#F7F8FA',
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#0F172A' : '#F7F8FA',
     title: '智伴办公 · OfficeMate AI',
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
@@ -736,6 +757,7 @@ function registerIpcHandlers(): void {
   ipcMain.handle('config:save', (_evt, nextConfig: WorkbenchConfig) => {
     const saved = saveConfig(nextConfig);
     currentConfig = saved;
+    applyThemeSource(saved.preferences.themeMode);
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.setAlwaysOnTop(saved.preferences.alwaysOnTop);
     }
@@ -894,6 +916,54 @@ function registerIpcHandlers(): void {
   ipcMain.handle('util:openExternal', (_evt, url: string) => {
     if (/^https?:\/\//i.test(url)) {
       void shell.openExternal(url);
+    }
+  });
+
+  ipcMain.handle('app:getVersion', () => app.getVersion());
+
+  ipcMain.handle('app:checkUpdate', async (): Promise<UpdateCheckResult> => {
+    const currentVersion = app.getVersion();
+    try {
+      const resp = await fetch('https://api.github.com/repos/dissableq/officemate-ai/releases/latest', {
+        headers: {
+          Accept: 'application/vnd.github+json',
+          'User-Agent': `OfficeMate-AI/${currentVersion}`,
+        },
+        signal: AbortSignal.timeout(10000),
+      });
+      if (!resp.ok) {
+        return {
+          ok: false,
+          currentVersion,
+          error: `检查更新失败 (HTTP ${resp.status})`,
+        };
+      }
+      const data = (await resp.json()) as {
+        tag_name?: string;
+        html_url?: string;
+        body?: string;
+        assets?: Array<{ name?: string; browser_download_url?: string }>;
+      };
+      const tag = (data.tag_name || '').trim();
+      const latestVersion = tag.replace(/^v/i, '');
+      const exeAsset = (data.assets || []).find(
+        (a) => typeof a.name === 'string' && a.name.toLowerCase().endsWith('.exe')
+      );
+      return {
+        ok: true,
+        currentVersion,
+        latestVersion,
+        hasUpdate: Boolean(latestVersion && isNewerVersion(latestVersion, currentVersion)),
+        releaseUrl: data.html_url || 'https://github.com/dissableq/officemate-ai/releases/latest',
+        downloadUrl: exeAsset?.browser_download_url || data.html_url,
+        releaseNotes: typeof data.body === 'string' ? data.body.slice(0, 600) : undefined,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        currentVersion,
+        error: err instanceof Error ? err.message : String(err),
+      };
     }
   });
 }

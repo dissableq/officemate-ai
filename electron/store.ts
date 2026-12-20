@@ -185,6 +185,7 @@ export function getDefaultConfig(): WorkbenchConfig {
       globalShortcut: 'Alt+Shift+O',
       defaultScope: 'document',
       redactBeforeSend: false,
+      themeMode: 'system',
     },
   };
 }
@@ -295,6 +296,10 @@ export function loadConfig(): WorkbenchConfig {
         defaultScope: parsed.preferences?.defaultScope ?? defaults.preferences.defaultScope,
         dockSide: parsed.preferences?.dockSide === 'left' ? 'left' : 'right',
         redactBeforeSend: Boolean(parsed.preferences?.redactBeforeSend),
+        themeMode:
+          parsed.preferences?.themeMode === 'dark' || parsed.preferences?.themeMode === 'light'
+            ? parsed.preferences.themeMode
+            : 'system',
       },
     };
   } catch {
