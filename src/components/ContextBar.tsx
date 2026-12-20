@@ -21,7 +21,7 @@ const INSTANT_ACTIONS: Record<OfficeAppType, Array<{ label: string; desc: string
         {
           type: 'excel.format_sheet',
           title: '商务美化整表',
-          params: { target: 'USED_RANGE', style: 'business', freezeHeader: true, autoFilter: true, autoFit: true },
+          params: { range: 'USED_RANGE', style: 'business', freezeHeader: true, autoFilter: true, autoFit: true },
         },
       ],
     },
@@ -34,11 +34,12 @@ const INSTANT_ACTIONS: Record<OfficeAppType, Array<{ label: string; desc: string
           title: '横向一页宽打印排版',
           params: {
             orientation: 'landscape',
-            fitToPageWide: true,
+            fitToPagesWide: 1,
+            fitToPagesTall: 0,
             margins: 'narrow',
             centerHorizontally: true,
-            gridlines: true,
-            repeatHeaderRows: true,
+            printGridlines: true,
+            printTitleRows: '$1:$1',
           },
         },
       ],
@@ -48,9 +49,9 @@ const INSTANT_ACTIONS: Record<OfficeAppType, Array<{ label: string; desc: string
       desc: '按当前已用数据区域快速清除完全重复的数据行（可撤销）',
       actions: [
         {
-          type: 'excel.remove_duplicates',
+          type: 'excel.clean_data',
           title: '整表去重',
-          params: { target: 'USED_RANGE', hasHeaders: true },
+          params: { range: 'USED_RANGE', operations: ['deduplicate'] },
         },
       ],
     },
@@ -96,7 +97,15 @@ const INSTANT_ACTIONS: Record<OfficeAppType, Array<{ label: string; desc: string
         {
           type: 'word.format_tables',
           title: '美化全文表格',
-          params: { style: 'business', autoFit: true },
+          params: {
+            style: 'business',
+            headerFillColor: '#1E3A8A',
+            headerFontColor: '#FFFFFF',
+            zebraFillColor: '#F8FAFC',
+            fontName: '微软雅黑',
+            fontSize: 10,
+            autoFit: true,
+          },
         },
       ],
     },

@@ -241,6 +241,13 @@ def _format_single_table(table: Any, params: dict[str, Any]) -> None:
     header_fill = params.get("headerFillColor") or params.get("headerFill")
     header_font = params.get("headerFontColor")
     zebra_fill = params.get("zebraFillColor") or params.get("zebraFill")
+    if str(params.get("style") or "").lower() == "business":
+        font_name = font_name or "微软雅黑"
+        if font_size is None:
+            font_size = 10
+        header_fill = header_fill or "#1E3A8A"
+        header_font = header_font or "#FFFFFF"
+        zebra_fill = zebra_fill or "#F8FAFC"
 
     try:
         if font_name:
@@ -469,6 +476,15 @@ def restore_word_snapshot(snap: dict[str, Any]) -> str:
         except Exception:
             doc.Undo(1)
         return "已回退 Word 排版与格式修改"
+
+    if kind == "word_track_changes":
+        old_state = bool(snap.get("oldState", False))
+        doc.TrackRevisions = old_state
+        try:
+            doc.ShowRevisions = old_state
+        except Exception:
+            pass
+        return "已恢复 Word 修订模式原状态"
 
     return "未知的 Word 撤销快照。"
 
@@ -1059,9 +1075,9 @@ def execute_word_action(action_type: str, params: dict[str, Any]) -> tuple[str, 
                     pass
             snapshots.append(
                 {
-                    "kind": "word_native_undo",
+                    "kind": "word_track_changes",
                     "documentName": str(doc.Name),
-                    "steps": 1,
+                    "oldState": old_state,
                 }
             )
             state_label = "开启" if enabled else "关闭"

@@ -119,7 +119,7 @@ export function App() {
     setToast(msg);
     setTimeout(() => {
       setToast((prev) => (prev === msg ? '' : prev));
-    }, 3600);
+    }, msg.length > 36 ? 6000 : 3600);
   };
 
   const refreshContext = async (overrideTargetVal?: string) => {
@@ -210,7 +210,11 @@ export function App() {
     const res = await window.workbenchAPI.executeActions(actions);
     await refreshContext();
     if (res.ok) {
-      showToast(`已成功执行 ${res.results.length} 项文档操作`);
+      if (res.results.length === 1 && res.results[0]?.message) {
+        showToast(res.results[0].message);
+      } else {
+        showToast(`已成功执行 ${res.results.length} 项文档操作`);
+      }
     } else {
       const firstErr = res.results.find((r) => !r.ok)?.error || res.error || '部分操作执行失败';
       showToast(firstErr);
@@ -259,14 +263,14 @@ export function App() {
       group: 'Excel',
       title: '商务美化整张工作表',
       keywords: 'excel format sheet beautify 排版 美化',
-      run: () => void handleExecuteActions([{ type: 'excel.format_sheet', title: '商务美化整表', params: { target: 'USED_RANGE', style: 'business', freezeHeader: true, autoFilter: true, autoFit: true } }]),
+      run: () => void handleExecuteActions([{ type: 'excel.format_sheet', title: '商务美化整表', params: { range: 'USED_RANGE', style: 'business', freezeHeader: true, autoFilter: true, autoFit: true } }]),
     },
     {
       id: 'excel-print',
       group: 'Excel',
       title: '横向一页宽打印排版',
       keywords: 'excel print landscape page setup 打印 横向',
-      run: () => void handleExecuteActions([{ type: 'excel.page_setup', title: '横向一页宽打印', params: { orientation: 'landscape', fitToPageWide: true, margins: 'narrow', centerHorizontally: true, gridlines: true, repeatHeaderRows: true } }]),
+      run: () => void handleExecuteActions([{ type: 'excel.page_setup', title: '横向一页宽打印', params: { orientation: 'landscape', fitToPagesWide: 1, fitToPagesTall: 0, margins: 'narrow', centerHorizontally: true, printGridlines: true, printTitleRows: '$1:$1' } }]),
     },
     {
       id: 'excel-diag',
@@ -362,7 +366,7 @@ export function App() {
         onOpenDemoExcel={() => void handleOpenDemoExcel()}
         onQuickAction={async (actions, label) => {
           const res = await handleExecuteActions(actions);
-          if (res.ok) {
+          if (res.ok && !res.results[0]?.message) {
             showToast(`已完成「${label}」（支持随时撤销）`);
           }
         }}

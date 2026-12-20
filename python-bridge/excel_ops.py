@@ -839,10 +839,12 @@ def execute_excel_action(action_type: str, params: dict[str, Any]) -> tuple[str,
                 addr = str(rng.Address).replace("$", "")
                 return f"已在 {target_ws.Name}!{addr} 中高亮标出 {matched} 个符合条件的单元格", snapshots
 
-            if action_type == "excel.clean_data":
-                target_ws, rng = resolve_target_range(xl, ws, params.get("range"))
+            if action_type in ("excel.clean_data", "excel.remove_duplicates"):
+                is_dedup_alias = action_type == "excel.remove_duplicates"
+                range_arg = params.get("range") or params.get("target") or ("USED_RANGE" if is_dedup_alias else None)
+                target_ws, rng = resolve_target_range(xl, ws, range_arg)
                 snapshots.append(capture_range_snapshot(target_ws, rng))
-                ops = params.get("operations") or ["trim"]
+                ops = ["deduplicate"] if is_dedup_alias else (params.get("operations") or ["trim"])
                 if isinstance(ops, str):
                     ops = [ops]
 
@@ -1122,7 +1124,7 @@ def execute_excel_action(action_type: str, params: dict[str, Any]) -> tuple[str,
                     return "已删除选区所在行", snapshots
 
             if action_type == "excel.format_sheet":
-                target_ws, rng = resolve_target_range(xl, ws, params.get("range") or "USED_RANGE")
+                target_ws, rng = resolve_target_range(xl, ws, params.get("range") or params.get("target") or "USED_RANGE")
                 snapshots.append(capture_range_snapshot(target_ws, rng))
 
                 font_name = str(params.get("fontName") or "微软雅黑")
@@ -1218,6 +1220,10 @@ def execute_excel_action(action_type: str, params: dict[str, Any]) -> tuple[str,
 
                 fit_w = params.get("fitToPagesWide")
                 fit_h = params.get("fitToPagesTall")
+                if fit_w is None and params.get("fitToPageWide"):
+                    fit_w = 1
+                    if fit_h is None:
+                        fit_h = 0
                 if fit_w is not None or fit_h is not None:
                     ps.Zoom = False
                     if fit_w is not None:
@@ -1238,12 +1244,17 @@ def execute_excel_action(action_type: str, params: dict[str, Any]) -> tuple[str,
                     ps.LeftMargin = l_cm * CM_TO_PT
                     ps.RightMargin = r_cm * CM_TO_PT
 
-                if params.get("printGridlines") is not None:
-                    ps.PrintGridlines = bool(params["printGridlines"])
+                gridlines_val = params.get("printGridlines")
+                if gridlines_val is None:
+                    gridlines_val = params.get("gridlines")
+                if gridlines_val is not None:
+                    ps.PrintGridlines = bool(gridlines_val)
                 if params.get("centerHorizontally") is not None:
                     ps.CenterHorizontally = bool(params["centerHorizontally"])
                 if params.get("printTitleRows"):
                     ps.PrintTitleRows = str(params["printTitleRows"])
+                elif params.get("repeatHeaderRows"):
+                    ps.PrintTitleRows = "$1:$1"
                 if params.get("headerText") is not None:
                     ps.CenterHeader = str(params["headerText"])
                 if params.get("footerText") is not None:
@@ -1363,6 +1374,7 @@ def execute_excel_action(action_type: str, params: dict[str, Any]) -> tuple[str,
                 return f"已在 {target_ws.Name}!{addr} 完成查找替换「{find_text}」→「{replace_with}」", snapshots
 
             if action_type == "excel.diagnose_formulas":
+                target_ws = wb.Worksheets(str(params["sheetName"])) if params.get("sheetName") else ws
                 used = target_ws.UsedRange
                 vals = used.Value
                 forms = used.Formula
@@ -1401,6 +1413,7 @@ def execute_excel_action(action_type: str, params: dict[str, Any]) -> tuple[str,
                 return f"在 {target_ws.Name} 发现 {len(hits)} 处公式错误：{'；'.join(hits[:8])}", snapshots
 
             if action_type == "excel.create_pivot_table":
+                target_ws = wb.Worksheets(str(params["sheetName"])) if params.get("sheetName") else ws
                 src_addr = str(params.get("sourceRange") or "USED_RANGE").strip()
                 src_rng = target_ws.UsedRange if src_addr.upper() == "USED_RANGE" else target_ws.Range(src_addr)
                 row_field = str(params.get("rowField") or "").strip()
@@ -1427,6 +1440,7 @@ def execute_excel_action(action_type: str, params: dict[str, Any]) -> tuple[str,
                 pt_sheet.UsedRange.EntireColumn.AutoFit()
                 return f"已在新建工作表「{pt_sheet.Name}」生成数据透视表", snapshots
             if action_type == "excel.cross_sheet_lookup":
+                target_ws = wb.Worksheets(str(params["sheetName"])) if params.get("sheetName") else ws
                 lookup_sheet = str(params.get("lookupSheet") or "").strip()
                 key_col = str(params.get("keyColumn") or "A").strip().upper()
                 lookup_key_col = str(params.get("lookupKeyColumn") or "A").strip().upper()
@@ -1448,7 +1462,7 @@ def execute_excel_action(action_type: str, params: dict[str, Any]) -> tuple[str,
                 for row_i in range(r_first + 1, r_last + 1):
                     fml = (
                         f"=IFERROR(XLOOKUP({key_col}{row_i},'{safe_sheet}'!${lookup_key_col}:${lookup_key_col},"
-                        f"'{safe_sheet}'!${return_col}:${return_col}),"")"
+                        f"'{safe_sheet}'!${return_col}:${return_col}),\"\")"
                     )
                     try:
                         target_ws.Range(f"{target_col}{row_i}").Formula = fml
@@ -1456,7 +1470,7 @@ def execute_excel_action(action_type: str, params: dict[str, Any]) -> tuple[str,
                         # 旧版 Excel 不支持 XLOOKUP 时回退到 INDEX/MATCH
                         fallback_fml = (
                             f"=IFERROR(INDEX('{safe_sheet}'!${return_col}:${return_col},"
-                            f"MATCH({key_col}{row_i},'{safe_sheet}'!${lookup_key_col}:${lookup_key_col},0)),"")"
+                            f"MATCH({key_col}{row_i},'{safe_sheet}'!${lookup_key_col}:${lookup_key_col},0)),\"\")"
                         )
                         target_ws.Range(f"{target_col}{row_i}").Formula = fallback_fml
                 target_ws.Columns(target_col).AutoFit()

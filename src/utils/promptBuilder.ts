@@ -172,6 +172,9 @@ JSON 格式：
    - "excel.auto_sum": { "range": "USED_RANGE"|"SELECTION", "addRowTotal": true, "addColTotal": false }
    - "excel.clear_formatting": { "range": "USED_RANGE"|"SELECTION" }
    - "excel.insert_rows_cols" / "excel.delete_rows_cols": { "range": "A2:A2", "target": "row"|"column" }
+   - "excel.diagnose_formulas": { "sheetName": "可选工作表名" }（扫描并定位 #REF!/#DIV/0!/#N/A/#VALUE!/#NAME? 等公式报错）
+   - "excel.create_pivot_table": { "sourceRange": "USED_RANGE", "sheetName": "可选源表名", "rowField": "行字段", "columnField": "可选列字段", "valueField": "汇总值字段" }
+   - "excel.cross_sheet_lookup": { "lookupSheet": "源表名", "keyColumn": "A", "lookupKeyColumn": "A", "returnColumn": "B", "targetColumn": "可选目标列", "header": "跨表匹配结果" }（优先生成 XLOOKUP，旧版自动回退 INDEX/MATCH）
 
 2. Word（支持全文主体改写、按段落编辑、全文智能排版、页面设置与表格美化）：
    - "word.auto_typeset": { "preset": "business"|"academic"|"official"|"clean", "titleFont": "微软雅黑", "bodyFont": "宋体", "bodySize": 12, "lineSpacing": 1.5, "firstLineIndentChars": 2, "margins": "normal"|"narrow"|"moderate"|"wide"|"official", "addPageNumbers": true, "formatTables": true }（全文一键智能排版）
@@ -187,6 +190,8 @@ JSON 格式：
    - "word.insert_table": { "headers": ["列1","列2"], "rows": [["a","b"]], "position": "cursor"|"end" }
    - "word.format_selection": { "bold": true, "fontName": "微软雅黑", "fontSize": 12, "fontColor": "#1D4ED8", "align": "left"|"center"|"right"|"justify", "lineSpacing": 1.5 }
    - "word.add_comment": { "text": "审阅批注" }
+   - "word.set_track_changes": { "enabled": true, "showRevisions": true }（开启或关闭 Word 修订留痕模式）
+   - "word.export_comments": {}（提取并汇总全文审阅批注清单）
 
 3. PowerPoint（支持全套演示文稿统一排版、任意页编辑、页面增删改序、文本框与表格插入）：
    - "ppt.auto_typeset": { "theme": "corporate_blue"|"minimal_light"|"dark_exec"|"warm_editorial", "backgroundColor": "#F8FAFC", "titleFontName": "微软雅黑", "titleFontSize": 28, "bodyFontName": "微软雅黑", "bodyFontSize": 16, "lineSpacing": 1.35 }（全套 PPT 一键统一排版）
@@ -200,6 +205,8 @@ JSON 格式：
    - "ppt.add_table": { "slideIndex": 2, "headers": ["指标", "数值"], "rows": [["营收", "120万"]], "headerFillColor": "#1E3A8A" }
    - "ppt.find_replace": { "find": "旧词", "replaceWith": "新词", "matchCase": false }
    - "ppt.set_notes": { "slideIndex": 1, "notes": "演讲稿内容", "append": false }
+   - "ppt.audit_consistency": {}（扫描全套 PPT 字体种类、过小字号与空白页）
+   - "ppt.export_notes": {}（提取并汇总全套幻灯片演讲者备注）
 
 4. 跨文档联动：当上下文显示多个 Office 应用已打开时，可在同一批 actions 中把 Excel 数据直接写成 word.insert_table 或 ppt.add_slide / ppt.add_table！`;
 
@@ -242,6 +249,6 @@ export function buildWebAiPrompt(
     '  ]',
     '}',
     '```',
-    '可用 type 涵盖整表/全文主体与排版：excel.format_sheet / excel.page_setup / excel.format_range / excel.freeze_panes / excel.merge_cells / excel.set_dimensions / excel.auto_filter / excel.manage_sheet / excel.find_replace / excel.write_values / excel.write_formulas / excel.auto_sum / excel.conditional_highlight / excel.clean_data / excel.sort_range / excel.add_sheet / excel.create_chart / word.auto_typeset / word.page_setup / word.format_paragraphs / word.replace_document / word.update_paragraph / word.find_replace / word.insert_page_break / word.format_tables / word.replace_selection / word.insert_text / word.insert_table / word.add_comment / ppt.auto_typeset / ppt.format_slide / ppt.update_slide_text / ppt.add_slide / ppt.delete_slide / ppt.duplicate_slide / ppt.reorder_slide / ppt.add_textbox / ppt.add_table / ppt.find_replace / ppt.set_notes。',
+    '可用 type 涵盖整表/全文主体与排版：excel.format_sheet / excel.page_setup / excel.format_range / excel.freeze_panes / excel.merge_cells / excel.set_dimensions / excel.auto_filter / excel.manage_sheet / excel.find_replace / excel.write_values / excel.write_formulas / excel.auto_sum / excel.conditional_highlight / excel.clean_data / excel.sort_range / excel.add_sheet / excel.create_chart / excel.diagnose_formulas / excel.create_pivot_table / excel.cross_sheet_lookup / word.auto_typeset / word.page_setup / word.format_paragraphs / word.replace_document / word.update_paragraph / word.find_replace / word.insert_page_break / word.format_tables / word.replace_selection / word.insert_text / word.insert_table / word.add_comment / word.set_track_changes / word.export_comments / ppt.auto_typeset / ppt.format_slide / ppt.update_slide_text / ppt.add_slide / ppt.delete_slide / ppt.duplicate_slide / ppt.reorder_slide / ppt.add_textbox / ppt.add_table / ppt.find_replace / ppt.set_notes / ppt.audit_consistency / ppt.export_notes。',
   ].join('\n');
 }

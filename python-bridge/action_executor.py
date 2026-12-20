@@ -93,6 +93,18 @@ def _describe_single_action(action: dict[str, Any]) -> dict[str, Any]:
         ops = params.get("operations") or ["trim"]
         detail = title or f"对 {range_label} 执行数据清洗（{', '.join(ops)}）"
         risk = "medium"
+    elif atype == "excel.remove_duplicates":
+        detail = title or "清除数据区域中的完全重复行"
+        risk = "medium"
+    elif atype == "excel.diagnose_formulas":
+        detail = title or "扫描并诊断工作表中的公式错误"
+        risk = "low"
+    elif atype == "excel.create_pivot_table":
+        detail = title or "基于当前数据区域新建数据透视表"
+        risk = "low"
+    elif atype == "excel.cross_sheet_lookup":
+        detail = title or f"跨表匹配「{params.get('lookupSheet', '')}」并写入公式"
+        risk = "medium"
     elif atype == "excel.sort_range":
         detail = title or f"按第 {params.get('columnIndex', 1)} 列对 {range_label} 排序（{params.get('order', 'desc')}）"
         risk = "medium"
@@ -143,6 +155,12 @@ def _describe_single_action(action: dict[str, Any]) -> dict[str, Any]:
         detail = title or "统一美化 Word 文档中的表格样式与列宽"
     elif atype == "word.add_comment":
         detail = title or f"添加 Word 批注：{str(params.get('text', ''))[:30]}"
+    elif atype == "word.set_track_changes":
+        detail = title or ("开启 Word 修订留痕模式" if params.get("enabled", True) else "关闭 Word 修订留痕模式")
+        risk = "low"
+    elif atype == "word.export_comments":
+        detail = title or "提取并汇总 Word 全文审阅批注"
+        risk = "low"
     elif atype == "ppt.update_slide_text":
         detail = title or f"修改幻灯片文本：{str(params.get('text', ''))[:35]}"
         risk = "medium"
@@ -170,6 +188,12 @@ def _describe_single_action(action: dict[str, Any]) -> dict[str, Any]:
         risk = "medium"
     elif atype == "ppt.set_notes":
         detail = title or "写入幻灯片演讲者备注"
+    elif atype == "ppt.audit_consistency":
+        detail = title or "体检全套 PPT 字体、字号与空白页一致性"
+        risk = "low"
+    elif atype == "ppt.export_notes":
+        detail = title or "提取并汇总全套 PPT 演讲者备注"
+        risk = "low"
     else:
         detail = title or f"未知操作：{atype}"
         risk = "high"
