@@ -869,8 +869,59 @@ export function SettingsPanel({
           />
         </label>
 
+        <div className="check-row">
+          <span>停靠方向</span>
+          <div className="safety-toggle">
+            <button
+              type="button"
+              className={`safety-opt ${(config.preferences.dockSide || 'right') === 'right' ? 'active' : ''}`}
+              onClick={() => {
+                void window.workbenchAPI.setDockSide('right');
+                void onSaveConfig({
+                  ...config,
+                  preferences: { ...config.preferences, dockSide: 'right' },
+                });
+              }}
+            >
+              右侧停靠
+            </button>
+            <button
+              type="button"
+              className={`safety-opt ${config.preferences.dockSide === 'left' ? 'active' : ''}`}
+              onClick={() => {
+                void window.workbenchAPI.setDockSide('left');
+                void onSaveConfig({
+                  ...config,
+                  preferences: { ...config.preferences, dockSide: 'left' },
+                });
+              }}
+            >
+              左侧停靠
+            </button>
+          </div>
+        </div>
+
+        <div className="check-row">
+          <span>全局唤起 / 隐藏快捷键</span>
+          <select
+            className="mini-btn"
+            value={config.preferences.globalShortcut || 'Alt+Shift+O'}
+            onChange={(e) =>
+              void onSaveConfig({
+                ...config,
+                preferences: { ...config.preferences, globalShortcut: e.target.value },
+              })
+            }
+          >
+            <option value="Alt+Shift+O">Alt + Shift + O</option>
+            <option value="Alt+Space">Alt + Space</option>
+            <option value="Ctrl+Shift+O">Ctrl + Shift + O</option>
+            <option value="Alt+Q">Alt + Q</option>
+          </select>
+        </div>
+
         <label className="check-row">
-          <span>关闭窗口时收进系统托盘（快捷键 Alt+Shift+O 唤起/隐藏）</span>
+          <span>关闭窗口时收进系统托盘（快捷键 {config.preferences.globalShortcut || 'Alt+Shift+O'} 唤起/隐藏）</span>
           <input
             type="checkbox"
             checked={config.preferences.minimizeToTray}

@@ -176,6 +176,7 @@ export function getDefaultConfig(): WorkbenchConfig {
     preferences: {
       confirmBeforeApply: true,
       autoDock: true,
+      dockSide: 'right',
       alwaysOnTop: true,
       wideMode: false,
       pollIntervalMs: 450,
@@ -183,6 +184,7 @@ export function getDefaultConfig(): WorkbenchConfig {
       autoWideOnWebAi: true,
       globalShortcut: 'Alt+Shift+O',
       defaultScope: 'document',
+      redactBeforeSend: false,
     },
   };
 }
@@ -291,6 +293,8 @@ export function loadConfig(): WorkbenchConfig {
         autoWideOnWebAi: parsed.preferences?.autoWideOnWebAi ?? defaults.preferences.autoWideOnWebAi,
         globalShortcut: parsed.preferences?.globalShortcut ?? defaults.preferences.globalShortcut,
         defaultScope: parsed.preferences?.defaultScope ?? defaults.preferences.defaultScope,
+        dockSide: parsed.preferences?.dockSide === 'left' ? 'left' : 'right',
+        redactBeforeSend: Boolean(parsed.preferences?.redactBeforeSend),
       },
     };
   } catch {

@@ -1,20 +1,31 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Columns2,
+  Command,
+  Copy,
   FileText,
   Globe,
   KeyRound,
   Layers,
   MessageSquareCode,
+  PanelLeftOpen,
+  PanelRightOpen,
+  Pin,
+  PinOff,
+  RotateCcw,
   SlidersHorizontal,
   Sparkles,
+  X,
 } from 'lucide-react';
 import type {
   ActionExecuteResponse,
   ContextScope,
+  DockSide,
   ModelPresetTemplate,
   OfficeAction,
   OfficeContext,
   WebAiPresetTemplate,
+  WindowUiState,
   WorkbenchConfig,
 } from './types';
 import { isModelProfileReady, isWebAiSiteReady } from './utils/providerReady';
@@ -24,9 +35,11 @@ import { ContextBar } from './components/ContextBar';
 import { ApiChatPanel } from './components/ApiChatPanel';
 import { WebAiPanel } from './components/WebAiPanel';
 import { SettingsPanel } from './components/SettingsPanel';
+import logoImg from './assets/logo.png';
 
 type ActiveTab = 'welcome' | 'api' | 'web' | 'settings';
 type SettingsFocus = 'api' | 'web' | null;
+type ToastState = { text: string; tone: 'info' | 'success' | 'error' } | null;
 
 function parseTargetWindowValue(val: string): { app: string; hwnd: number | null } {
   if (!val || val === 'auto') return { app: 'auto', hwnd: null };
@@ -47,8 +60,16 @@ export function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('welcome');
   const [settingsFocus, setSettingsFocus] = useState<SettingsFocus>(null);
   const [webVisited, setWebVisited] = useState(false);
-  const [toast, setToast] = useState<string>('');
+  const [toast, setToast] = useState<ToastState>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [windowState, setWindowState] = useState<WindowUiState>({
+    dockSide: 'right',
+    collapsed: false,
+    dockPaused: false,
+    wideMode: false,
+    alwaysOnTop: true,
+  });
+  const toastTimerRef = useRef<number | null>(null);
   const autoExpandedForWebRef = useRef(false);
 
   // Strictly gate main workspace visibility:
@@ -67,19 +88,31 @@ export function App() {
   const hasWebSites = readyWebSites.length > 0;
   const hasAnyProvider = hasApiModels || hasWebSites;
   const contextScope: ContextScope = config?.preferences.defaultScope || 'document';
+  const redactBeforeSend: boolean =
+    config?.preferences.redactBeforeSend !== undefined
+      ? Boolean(config.preferences.redactBeforeSend)
+      : (() => {
+          try {
+            return localStorage.getItem('officemate_redact_enabled') === '1';
+          } catch {
+            return false;
+          }
+        })();
 
   useEffect(() => {
     void (async () => {
-      const [cfg, mPresets, wPresets, initCtx] = await Promise.all([
+      const [cfg, mPresets, wPresets, initCtx, initWinState] = await Promise.all([
         window.workbenchAPI.getConfig(),
         window.workbenchAPI.getModelPresets(),
         window.workbenchAPI.getWebAiPresets(),
         window.workbenchAPI.getOfficeContext('auto'),
+        window.workbenchAPI.getWindowUiState(),
       ]);
       setConfig(cfg);
       setModelPresets(mPresets);
       setWebPresets(wPresets);
       setContext(initCtx);
+      setWindowState(initWinState);
 
       const initHasApi = cfg.modelProfiles.some(isModelProfileReady);
       const initHasWeb = cfg.webAiSites.some(isWebAiSiteReady);
@@ -93,13 +126,26 @@ export function App() {
       }
     })();
 
-    const unsub = window.workbenchAPI.onContextUpdate((ctx) => {
+    const unsubCtx = window.workbenchAPI.onContextUpdate((ctx) => {
       setContext(ctx);
       if (ctx.lockedHwnd === null) {
         setTargetWindowValue((prev) => (prev === 'auto' ? prev : 'auto'));
       }
     });
-    return unsub;
+    const unsubWin = window.workbenchAPI.onWindowStateChange((nextState) => {
+      setWindowState(nextState);
+    });
+    const unsubCfg = window.workbenchAPI.onConfigUpdated((nextCfg) => {
+      setConfig(nextCfg);
+    });
+    return () => {
+      unsubCtx();
+      unsubWin();
+      unsubCfg();
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
   }, []);
 
   // Keep activeTab valid when user adds or removes accounts / APIs
@@ -115,11 +161,15 @@ export function App() {
     }
   }, [config, activeTab, hasApiModels, hasWebSites, hasAnyProvider]);
 
-  const showToast = (msg: string) => {
-    setToast(msg);
-    setTimeout(() => {
-      setToast((prev) => (prev === msg ? '' : prev));
-    }, msg.length > 36 ? 6000 : 3600);
+  const showToast = (msg: string, tone: 'info' | 'success' | 'error' = 'info') => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    setToast({ text: msg, tone });
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast((prev) => (prev?.text === msg ? null : prev));
+      toastTimerRef.current = null;
+    }, msg.length > 36 ? 6500 : 3600);
   };
 
   const refreshContext = async (overrideTargetVal?: string) => {
@@ -173,16 +223,53 @@ export function App() {
     void handleSwitchTab('settings');
   };
 
+  const handleToggleRedact = (next: boolean) => {
+    try {
+      localStorage.setItem('officemate_redact_enabled', next ? '1' : '0');
+    } catch {
+      // ignore
+    }
+    if (!config) return;
+    void updateConfig({
+      ...config,
+      preferences: { ...config.preferences, redactBeforeSend: next },
+    });
+  };
+
   const handleToggleDock = async () => {
     if (!config) return;
+    // If auto-dock is enabled but temporarily paused by manual drag, one click snaps right back
+    if (config.preferences.autoDock && windowState.dockPaused) {
+      const ok = await window.workbenchAPI.dockToOfficeNow();
+      showToast(ok ? '已重新贴边吸附到 Office' : '暂未检测到活跃的 Office 窗口', ok ? 'success' : 'info');
+      return;
+    }
     const nextAuto = !config.preferences.autoDock;
     await updateConfig({
       ...config,
       preferences: { ...config.preferences, autoDock: nextAuto },
     });
     if (nextAuto) {
-      await window.workbenchAPI.dockToOfficeNow();
+      const ok = await window.workbenchAPI.dockToOfficeNow();
+      showToast(ok ? '已开启自动贴边吸附' : '已开启自动吸附（打开 Office 后自动贴靠）', 'success');
+    } else {
+      showToast('已关闭自动贴边吸附', 'info');
     }
+  };
+
+  const handleArrangeSplit = async () => {
+    const res = await window.workbenchAPI.arrangeSplitView();
+    showToast(res.message || (res.ok ? '已并排分屏' : '分屏失败'), res.ok ? 'success' : 'error');
+  };
+
+  const handleToggleDockSide = async () => {
+    const nextSide: DockSide = windowState.dockSide === 'right' ? 'left' : 'right';
+    await window.workbenchAPI.setDockSide(nextSide);
+    showToast(`已切换为${nextSide === 'left' ? '左侧' : '右侧'}停靠`, 'info');
+  };
+
+  const handleToggleCollapsed = async (next: boolean) => {
+    await window.workbenchAPI.setCollapsed(next);
   };
 
   const handleToggleTop = async () => {
@@ -211,13 +298,13 @@ export function App() {
     await refreshContext();
     if (res.ok) {
       if (res.results.length === 1 && res.results[0]?.message) {
-        showToast(res.results[0].message);
+        showToast(res.results[0].message, 'success');
       } else {
-        showToast(`已成功执行 ${res.results.length} 项文档操作`);
+        showToast(`已成功执行 ${res.results.length} 项文档操作`, 'success');
       }
     } else {
       const firstErr = res.results.find((r) => !r.ok)?.error || res.error || '部分操作执行失败';
-      showToast(firstErr);
+      showToast(firstErr, 'error');
     }
     return res;
   };
@@ -329,6 +416,48 @@ export function App() {
       run: () => void refreshContext(),
     },
     {
+      id: 'win-split',
+      group: '窗口',
+      title: '与 Office 并排分屏对齐',
+      keywords: 'split side by side tile 分屏 并排 对齐',
+      run: () => void handleArrangeSplit(),
+    },
+    {
+      id: 'win-dock',
+      group: '窗口',
+      title: '立即贴边吸附到 Office',
+      keywords: 'dock snap anchor 吸附 贴边',
+      run: () => void window.workbenchAPI.dockToOfficeNow().then((ok) => showToast(ok ? '已贴边吸附到 Office' : '暂未检测到 Office 窗口', ok ? 'success' : 'info')),
+    },
+    {
+      id: 'win-side',
+      group: '窗口',
+      title: '切换左 / 右停靠方向',
+      keywords: 'dock side left right 左侧 右侧 停靠 方向',
+      run: () => void handleToggleDockSide(),
+    },
+    {
+      id: 'win-collapse',
+      group: '窗口',
+      title: windowState.collapsed ? '展开工作台窗口' : '收起到屏幕边缘悬浮条',
+      keywords: 'collapse rail edge 收起 折叠 悬浮条',
+      run: () => void handleToggleCollapsed(!windowState.collapsed),
+    },
+    {
+      id: 'win-wide',
+      group: '窗口',
+      title: '切换宽屏 / 窄栏视图',
+      keywords: 'wide narrow width 宽屏 窄栏 展开',
+      run: () => void handleToggleWide(),
+    },
+    {
+      id: 'win-pin',
+      group: '窗口',
+      title: config?.preferences.alwaysOnTop ? '取消窗口始终置顶' : '开启窗口始终置顶',
+      keywords: 'pin top always 置顶',
+      run: () => void handleToggleTop(),
+    },
+    {
       id: 'sys-settings',
       group: '视图',
       title: '打开账号与设置',
@@ -337,17 +466,89 @@ export function App() {
     },
   ];
 
+  if (windowState.collapsed) {
+    return (
+      <div className="edge-rail" data-office-app={officeApp}>
+        <div className="edge-rail-drag" title="拖拽移动边缘悬浮条">
+          <img src={logoImg} alt="智伴办公" className="brand-logo" />
+        </div>
+
+        <button
+          type="button"
+          className="edge-rail-btn primary"
+          onClick={() => void handleToggleCollapsed(false)}
+          title="展开智伴办公工作台"
+        >
+          {windowState.dockSide === 'right' ? <PanelLeftOpen size={15} /> : <PanelRightOpen size={15} />}
+        </button>
+
+        <div
+          className="edge-rail-status"
+          title={context?.connected ? `已连接 ${context.app.toUpperCase()}` : '未连接 Office'}
+        >
+          <span className={`status-dot ${context?.connected ? 'connected' : ''}`} />
+        </div>
+
+        <button
+          type="button"
+          className="edge-rail-btn"
+          onClick={() => void handleArrangeSplit()}
+          title="展开并与 Office 并排分屏"
+        >
+          <Columns2 size={14} />
+        </button>
+
+        {(context?.undoAvailable || 0) > 0 && (
+          <button
+            type="button"
+            className="edge-rail-btn"
+            onClick={() => void handleUndo()}
+            title={`撤销上一批 Office 修改 (${context?.undoAvailable || 0})`}
+          >
+            <RotateCcw size={14} />
+            <span className="edge-rail-badge">{context?.undoAvailable}</span>
+          </button>
+        )}
+
+        <button
+          type="button"
+          className={`edge-rail-btn ${config?.preferences.alwaysOnTop ? 'active' : ''}`}
+          onClick={() => void handleToggleTop()}
+          title={config?.preferences.alwaysOnTop ? '取消置顶' : '置顶'}
+        >
+          {config?.preferences.alwaysOnTop ? <Pin size={14} /> : <PinOff size={14} />}
+        </button>
+
+        <button
+          type="button"
+          className="edge-rail-btn"
+          onClick={() => {
+            void handleToggleCollapsed(false).then(() => setPaletteOpen(true));
+          }}
+          title="展开并打开快捷命令面板 (Ctrl+K)"
+        >
+          <Command size={14} />
+        </button>
+      </div>
+    );
+  }
+
   return (
     <div className="app-shell" data-office-app={officeApp}>
       <TitleBar
         activeApp={context?.app || 'none'}
         connected={Boolean(context?.connected)}
         autoDock={Boolean(config?.preferences.autoDock)}
+        dockSide={windowState.dockSide}
+        dockPaused={windowState.dockPaused}
         alwaysOnTop={Boolean(config?.preferences.alwaysOnTop)}
         wideMode={Boolean(config?.preferences.wideMode)}
         minimizeToTray={Boolean(config?.preferences.minimizeToTray)}
         onToggleDock={() => void handleToggleDock()}
-        onDockNow={() => void window.workbenchAPI.dockToOfficeNow()}
+        onArrangeSplit={() => void handleArrangeSplit()}
+        onToggleDockSide={() => void handleToggleDockSide()}
+        onCollapse={() => void handleToggleCollapsed(true)}
+        onOpenPalette={() => setPaletteOpen(true)}
         onToggleTop={() => void handleToggleTop()}
         onToggleWide={() => void handleToggleWide()}
         onMinimize={() => void window.workbenchAPI.minimizeWindow()}
@@ -357,6 +558,7 @@ export function App() {
       <ContextBar
         context={context}
         targetWindowValue={targetWindowValue}
+        undoAvailable={context?.undoAvailable || 0}
         onChangeTargetWindow={(val) => {
           setTargetWindowValue(val);
           const { app, hwnd } = parseTargetWindowValue(val);
@@ -364,13 +566,14 @@ export function App() {
         }}
         onRefresh={() => void refreshContext()}
         onOpenDemoExcel={() => void handleOpenDemoExcel()}
+        onUndo={() => void handleUndo()}
         onQuickAction={async (actions, label) => {
           const res = await handleExecuteActions(actions);
           if (res.ok && !res.results[0]?.message) {
-            showToast(`已完成「${label}」（支持随时撤销）`);
+            showToast(`已完成「${label}」（支持随时撤销）`, 'success');
           }
         }}
-        onNotify={showToast}
+        onNotify={(msg) => showToast(msg)}
       />
 
       <div className="nav-bar-wrap">
@@ -423,7 +626,31 @@ export function App() {
 
       <CommandPalette open={paletteOpen} commands={paletteCommands} onClose={() => setPaletteOpen(false)} />
 
-      {toast && <div className="toast-banner">{toast}</div>}
+      {toast && (
+        <div className={`toast-banner toast-${toast.tone}`}>
+          <span className="toast-text">{toast.text}</span>
+          <div className="toast-actions">
+            {toast.text.length > 24 && (
+              <button
+                type="button"
+                className="toast-icon-btn"
+                title="复制提示内容"
+                onClick={() => void window.workbenchAPI.writeClipboardText(toast.text)}
+              >
+                <Copy size={12} />
+              </button>
+            )}
+            <button
+              type="button"
+              className="toast-icon-btn"
+              title="关闭提示"
+              onClick={() => setToast(null)}
+            >
+              <X size={12} />
+            </button>
+          </div>
+        </div>
+      )}
 
       <main className="main-body">
         {config && !hasAnyProvider && activeTab === 'welcome' && (
@@ -499,6 +726,8 @@ export function App() {
               }
               confirmBeforeApply={config.preferences.confirmBeforeApply}
               undoAvailable={context?.undoAvailable || 0}
+              redactBeforeSend={redactBeforeSend}
+              onToggleRedact={handleToggleRedact}
               onChangeScope={(s) => void handleChangeScope(s)}
               onSelectModel={(id) => void updateConfig({ ...config, activeModelId: id })}
               onToggleConfirmMode={(confirm) =>
@@ -527,6 +756,8 @@ export function App() {
               }
               wideMode={config.preferences.wideMode}
               undoAvailable={context?.undoAvailable || 0}
+              redactBeforeSend={redactBeforeSend}
+              onToggleRedact={handleToggleRedact}
               onChangeScope={(s) => void handleChangeScope(s)}
               onSelectSite={(id) => void updateConfig({ ...config, activeWebSiteId: id })}
               onToggleWide={() => void handleToggleWide()}

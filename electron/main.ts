@@ -4,11 +4,13 @@ import path from 'node:path';
 import type {
   ActionExecuteResponse,
   ActionPreviewItem,
+  DockSide,
   ModelProfile,
   OfficeAction,
   OfficeContext,
   OfficeWindowInfo,
   UndoResponse,
+  WindowUiState,
   WorkbenchConfig,
 } from '../src/types';
 import { fetchModels, streamChatCompletion, testModelConnection } from './llmClient';
@@ -18,6 +20,9 @@ import { loadConfig, MODEL_PRESET_TEMPLATES, saveConfig, WEB_AI_PRESET_TEMPLATES
 const NARROW_WIDTH = 470;
 const WIDE_WIDTH = 900;
 const DEFAULT_HEIGHT = 820;
+const COLLAPSED_WIDTH = 44;
+const MIN_WIDTH = 400;
+const MIN_HEIGHT = 580;
 
 let mainWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
@@ -26,6 +31,7 @@ let hasShownTrayHint = false;
 let bridge = new OfficeBridgeClient();
 let currentConfig: WorkbenchConfig | null = null;
 let pollTimer: NodeJS.Timeout | null = null;
+let snapTimer: NodeJS.Timeout | null = null;
 let pollingInFlight = false;
 let activeTargetApp = 'auto';
 let activeTargetHwnd: number | null = null;
@@ -33,6 +39,11 @@ let lastContextSig = '';
 let lastDockedTargetKey = '';
 let lastDockActionAt = 0;
 let userMovedManually = false;
+let isCollapsed = false;
+let widthBeforeCollapse = NARROW_WIDTH;
+let customNarrowWidth = NARROW_WIDTH;
+let lastAppliedShortcut = '';
+let lastAppliedPollMs = 0;
 const activeStreams = new Map<string, AbortController>();
 
 function getConfigSafe(): WorkbenchConfig {
@@ -42,15 +53,117 @@ function getConfigSafe(): WorkbenchConfig {
   return currentConfig;
 }
 
+function getDockSide(): DockSide {
+  return getConfigSafe().preferences.dockSide === 'left' ? 'left' : 'right';
+}
+
+function getWindowUiState(): WindowUiState {
+  const cfg = getConfigSafe();
+  return {
+    dockSide: getDockSide(),
+    collapsed: isCollapsed,
+    dockPaused: userMovedManually,
+    wideMode: Boolean(cfg.preferences.wideMode),
+    alwaysOnTop: Boolean(cfg.preferences.alwaysOnTop),
+  };
+}
+
+function emitWindowUiState(): void {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('window:stateChanged', getWindowUiState());
+  }
+}
+
 function getTargetWidth(wideMode: boolean): number {
-  return wideMode ? WIDE_WIDTH : NARROW_WIDTH;
+  return wideMode ? WIDE_WIDTH : customNarrowWidth;
+}
+
+function toDipRect(winInfo: OfficeWindowInfo): Electron.Rectangle {
+  const raw: Electron.Rectangle = {
+    x: winInfo.rect.left,
+    y: winInfo.rect.top,
+    width: Math.max(100, winInfo.rect.width),
+    height: Math.max(100, winInfo.rect.height),
+  };
+  if (winInfo.dpiAware && mainWindow && !mainWindow.isDestroyed() && typeof screen.screenToDipRect === 'function') {
+    try {
+      return screen.screenToDipRect(mainWindow, raw);
+    } catch {
+      return raw;
+    }
+  }
+  return raw;
+}
+
+function toScreenRect(dipRect: Electron.Rectangle, dpiAware?: boolean): Electron.Rectangle {
+  if (dpiAware && mainWindow && !mainWindow.isDestroyed() && typeof screen.dipToScreenRect === 'function') {
+    try {
+      return screen.dipToScreenRect(mainWindow, dipRect);
+    } catch {
+      return dipRect;
+    }
+  }
+  return dipRect;
+}
+
+async function resolveTargetOfficeWindow(): Promise<OfficeWindowInfo | null> {
+  const route = activeTargetHwnd ? `/api/window?hwnd=${activeTargetHwnd}` : '/api/window';
+  try {
+    const state = await bridge.request<{ activeWindow: OfficeWindowInfo | null }>('GET', route);
+    return state.activeWindow || null;
+  } catch {
+    return null;
+  }
+}
+
+function setCollapsedState(nextCollapsed: boolean): boolean {
+  if (!mainWindow || mainWindow.isDestroyed()) return isCollapsed;
+  if (isCollapsed === nextCollapsed) return isCollapsed;
+
+  const curBounds = mainWindow.getBounds();
+  const display = screen.getDisplayMatching(curBounds);
+  const work = display.workArea;
+  const side = getDockSide();
+  lastDockActionAt = Date.now();
+
+  if (nextCollapsed) {
+    widthBeforeCollapse = Math.max(MIN_WIDTH, curBounds.width);
+    mainWindow.setMinimumSize(COLLAPSED_WIDTH, 320);
+    const targetX = side === 'left' ? work.x : work.x + work.width - COLLAPSED_WIDTH;
+    mainWindow.setBounds({
+      x: Math.round(targetX),
+      y: curBounds.y,
+      width: COLLAPSED_WIDTH,
+      height: Math.min(work.height, Math.max(420, curBounds.height)),
+    });
+    isCollapsed = true;
+  } else {
+    mainWindow.setMinimumSize(MIN_WIDTH, MIN_HEIGHT);
+    const targetW = Math.min(work.width, Math.max(MIN_WIDTH, widthBeforeCollapse));
+    const targetH = Math.min(work.height, Math.max(MIN_HEIGHT, curBounds.height));
+    let targetX = side === 'left' ? work.x : work.x + work.width - targetW;
+    targetX = Math.max(work.x, Math.min(targetX, work.x + work.width - targetW));
+    const targetY = Math.max(work.y, Math.min(curBounds.y, work.y + work.height - targetH));
+    mainWindow.setBounds({
+      x: Math.round(targetX),
+      y: Math.round(targetY),
+      width: Math.round(targetW),
+      height: Math.round(targetH),
+    });
+    isCollapsed = false;
+  }
+
+  emitWindowUiState();
+  refreshTrayMenu();
+  return isCollapsed;
 }
 
 function dockToOfficeWindow(winInfo: OfficeWindowInfo | null, force = false): boolean {
   if (!mainWindow || mainWindow.isDestroyed()) return false;
   if (!winInfo || winInfo.minimized) return false;
 
-  const targetKey = `${winInfo.hwnd}:${winInfo.rect.left}:${winInfo.rect.top}:${winInfo.rect.right}:${winInfo.rect.bottom}:${winInfo.maximized}`;
+  const side = getDockSide();
+  const targetKey = `${side}:${winInfo.hwnd}:${winInfo.rect.left}:${winInfo.rect.top}:${winInfo.rect.right}:${winInfo.rect.bottom}:${winInfo.maximized}:${isCollapsed}`;
   if (!force && userMovedManually && targetKey === lastDockedTargetKey) {
     return false;
   }
@@ -58,29 +171,33 @@ function dockToOfficeWindow(winInfo: OfficeWindowInfo | null, force = false): bo
     return true;
   }
 
-  const display = screen.getDisplayMatching({
-    x: winInfo.rect.left,
-    y: winInfo.rect.top,
-    width: Math.max(100, winInfo.rect.width),
-    height: Math.max(100, winInfo.rect.height),
-  });
+  const dipRect = toDipRect(winInfo);
+  const display = screen.getDisplayMatching(dipRect);
   const work = display.workArea;
   const curBounds = mainWindow.getBounds();
-  const width = curBounds.width;
-  const height = Math.min(work.height, Math.max(640, winInfo.maximized ? work.height : winInfo.rect.height));
+  const width = isCollapsed ? COLLAPSED_WIDTH : curBounds.width;
+  const minH = isCollapsed ? 420 : MIN_HEIGHT;
+  const height = Math.min(work.height, Math.max(minH, winInfo.maximized ? work.height : dipRect.height));
 
-  // Prefer docking flush to the right edge of the Office window; clamp inside workArea
-  let targetX = winInfo.rect.right - 4;
-  if (winInfo.maximized || targetX + width > work.x + work.width) {
-    targetX = work.x + work.width - width;
+  let targetX: number;
+  if (side === 'left') {
+    targetX = dipRect.x - width;
+    if (winInfo.maximized || targetX < work.x) {
+      targetX = work.x;
+    }
+  } else {
+    targetX = dipRect.x + dipRect.width;
+    if (winInfo.maximized || targetX + width > work.x + work.width) {
+      targetX = work.x + work.width - width;
+    }
   }
-  targetX = Math.max(work.x, targetX);
-  const targetY = Math.max(work.y, Math.min(winInfo.rect.top, work.y + work.height - height));
+  targetX = Math.max(work.x, Math.min(targetX, work.x + work.width - width));
+  const targetY = Math.max(work.y, Math.min(dipRect.y, work.y + work.height - height));
 
   const movedEnough =
-    Math.abs(curBounds.x - targetX) > 10 ||
-    Math.abs(curBounds.y - targetY) > 10 ||
-    Math.abs(curBounds.height - height) > 16;
+    Math.abs(curBounds.x - targetX) > 6 ||
+    Math.abs(curBounds.y - targetY) > 6 ||
+    Math.abs(curBounds.height - height) > 12;
 
   if (movedEnough || force) {
     lastDockActionAt = Date.now();
@@ -89,13 +206,73 @@ function dockToOfficeWindow(winInfo: OfficeWindowInfo | null, force = false): bo
     mainWindow.setBounds({
       x: Math.round(targetX),
       y: Math.round(targetY),
-      width,
+      width: Math.round(width),
       height: Math.round(height),
     });
+    emitWindowUiState();
   } else {
     lastDockedTargetKey = targetKey;
   }
   return true;
+}
+
+async function arrangeSplitView(): Promise<{ ok: boolean; message?: string }> {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    return { ok: false, message: '工作台窗口未就绪。' };
+  }
+  if (isCollapsed) {
+    setCollapsedState(false);
+  }
+  const winInfo = await resolveTargetOfficeWindow();
+  if (!winInfo) {
+    return { ok: false, message: '暂未检测到可分屏的 Office 窗口，请先打开 Excel / Word / PPT。' };
+  }
+
+  const side = getDockSide();
+  const dipRect = toDipRect(winInfo);
+  const display = screen.getDisplayMatching(dipRect);
+  const work = display.workArea;
+  const curBounds = mainWindow.getBounds();
+
+  const maxWbWidth = Math.max(MIN_WIDTH, Math.floor(work.width * 0.48));
+  const wbWidth = Math.min(Math.max(MIN_WIDTH, curBounds.width), maxWbWidth);
+  const officeWidth = Math.max(320, work.width - wbWidth);
+
+  const officeDip: Electron.Rectangle = {
+    x: Math.round(side === 'left' ? work.x + wbWidth : work.x),
+    y: Math.round(work.y),
+    width: Math.round(officeWidth),
+    height: Math.round(work.height),
+  };
+  const wbDip: Electron.Rectangle = {
+    x: Math.round(side === 'left' ? work.x : work.x + officeWidth),
+    y: Math.round(work.y),
+    width: Math.round(wbWidth),
+    height: Math.round(work.height),
+  };
+
+  const officePhys = toScreenRect(officeDip, winInfo.dpiAware);
+  try {
+    const res = await bridge.request<{ ok: boolean; error?: string }>('POST', '/api/window/arrange', {
+      hwnd: winInfo.hwnd,
+      left: Math.round(officePhys.x),
+      top: Math.round(officePhys.y),
+      width: Math.round(officePhys.width),
+      height: Math.round(officePhys.height),
+    });
+    if (!res.ok) {
+      return { ok: false, message: res.error || '调整 Office 窗口位置失败。' };
+    }
+  } catch (err) {
+    return { ok: false, message: err instanceof Error ? err.message : String(err) };
+  }
+
+  lastDockActionAt = Date.now();
+  userMovedManually = false;
+  lastDockedTargetKey = '';
+  mainWindow.setBounds(wbDip);
+  emitWindowUiState();
+  return { ok: true, message: `已与 ${winInfo.app.toUpperCase()} 并排分屏对齐` };
 }
 
 function resolveAppIconPath(): string | undefined {
@@ -137,9 +314,46 @@ function createMainWindow(): void {
   });
 
   mainWindow.on('moved', () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
     if (Date.now() - lastDockActionAt > 800) {
       userMovedManually = true;
+      emitWindowUiState();
+
+      if (snapTimer) clearTimeout(snapTimer);
+      snapTimer = setTimeout(() => {
+        if (!mainWindow || mainWindow.isDestroyed() || isCollapsed) return;
+        const b = mainWindow.getBounds();
+        const work = screen.getDisplayMatching(b).workArea;
+        let nextX = b.x;
+        if (Math.abs(b.x - work.x) <= 18) {
+          nextX = work.x;
+        } else if (Math.abs(b.x + b.width - (work.x + work.width)) <= 18) {
+          nextX = work.x + work.width - b.width;
+        }
+        if (nextX !== b.x) {
+          lastDockActionAt = Date.now();
+          mainWindow.setBounds({ x: Math.round(nextX), y: b.y, width: b.width, height: b.height });
+        }
+      }, 160);
     }
+  });
+
+  mainWindow.on('resized', () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (!isCollapsed && !getConfigSafe().preferences.wideMode && Date.now() - lastDockActionAt > 600) {
+      const w = mainWindow.getBounds().width;
+      customNarrowWidth = Math.max(MIN_WIDTH, Math.min(720, w));
+    }
+  });
+
+  mainWindow.on('show', () => {
+    void pollOnceNow();
+    refreshTrayMenu();
+  });
+
+  mainWindow.on('restore', () => {
+    void pollOnceNow();
+    refreshTrayMenu();
   });
 
   mainWindow.on('close', (event) => {
@@ -201,13 +415,23 @@ function refreshTrayMenu(): void {
       label: '立即贴边吸附到 Office',
       click: async () => {
         showAndFocusWindow();
-        try {
-          const state = await bridge.request<{ activeWindow: OfficeWindowInfo | null }>('GET', '/api/window');
-          userMovedManually = false;
-          dockToOfficeWindow(state.activeWindow, true);
-        } catch {
-          // ignore
-        }
+        const winInfo = await resolveTargetOfficeWindow();
+        userMovedManually = false;
+        dockToOfficeWindow(winInfo, true);
+      },
+    },
+    {
+      label: '与 Office 并排分屏',
+      click: async () => {
+        showAndFocusWindow();
+        await arrangeSplitView();
+      },
+    },
+    {
+      label: isCollapsed ? '展开工作台' : '收起到屏幕边缘',
+      click: () => {
+        showAndFocusWindow();
+        setCollapsedState(!isCollapsed);
       },
     },
     {
@@ -222,6 +446,10 @@ function refreshTrayMenu(): void {
           preferences: { ...getConfigSafe().preferences, alwaysOnTop: nextTop },
         });
         currentConfig = updated;
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('config:updated', updated);
+        }
+        emitWindowUiState();
         refreshTrayMenu();
       },
     },
@@ -257,8 +485,10 @@ function setupTray(): void {
 
 function registerGlobalHotkey(): void {
   if (process.env.WORKBENCH_SMOKE_TEST === '1') return;
-  globalShortcut.unregisterAll();
   const shortcut = (getConfigSafe().preferences.globalShortcut || 'Alt+Shift+O').trim();
+  if (shortcut === lastAppliedShortcut) return;
+  globalShortcut.unregisterAll();
+  lastAppliedShortcut = shortcut;
   if (!shortcut) return;
   try {
     globalShortcut.register(shortcut, () => {
@@ -267,6 +497,9 @@ function registerGlobalHotkey(): void {
     });
   } catch {
     // ignore invalid or conflicting global shortcut
+  }
+  if (tray) {
+    tray.setToolTip(`智伴办公 · OfficeMate AI (${shortcut})`);
   }
 }
 
@@ -313,51 +546,57 @@ function buildContextRoute(targetApp: string, targetHwnd: number | null): string
   return targetHwnd ? `${base}&hwnd=${targetHwnd}` : base;
 }
 
+async function pollOnceNow(): Promise<void> {
+  if (!mainWindow || mainWindow.isDestroyed() || pollingInFlight) return;
+  if (!mainWindow.isVisible() || mainWindow.isMinimized()) return;
+  pollingInFlight = true;
+  try {
+    const ctx = await bridge.request<OfficeContext>(
+      'GET',
+      buildContextRoute(activeTargetApp, activeTargetHwnd)
+    );
+    if (activeTargetHwnd !== null && ctx.lockedHwnd === null) {
+      activeTargetHwnd = null;
+      activeTargetApp = 'auto';
+    }
+    const sig = computeContextSignature(ctx);
+    if (sig !== lastContextSig && mainWindow && !mainWindow.isDestroyed()) {
+      lastContextSig = sig;
+      mainWindow.webContents.send('office:contextUpdate', ctx);
+    }
+    if (getConfigSafe().preferences.autoDock && ctx.activeWindow) {
+      dockToOfficeWindow(ctx.activeWindow, false);
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    const errCtx: OfficeContext = {
+      app: 'none',
+      connected: false,
+      openApps: [],
+      windows: [],
+      lockedHwnd: null,
+      activeWindow: null,
+      undoAvailable: 0,
+      reason: `Office 桥接连接异常：${msg}`,
+    };
+    const sig = computeContextSignature(errCtx);
+    if (sig !== lastContextSig && mainWindow && !mainWindow.isDestroyed()) {
+      lastContextSig = sig;
+      mainWindow.webContents.send('office:contextUpdate', errCtx);
+    }
+  } finally {
+    pollingInFlight = false;
+  }
+}
+
 function startContextPolling(): void {
-  if (pollTimer) clearInterval(pollTimer);
   const cfg = getConfigSafe();
   const interval = Math.max(300, Math.min(3000, cfg.preferences.pollIntervalMs || 450));
-
-  pollTimer = setInterval(async () => {
-    if (!mainWindow || mainWindow.isDestroyed() || pollingInFlight) return;
-    pollingInFlight = true;
-    try {
-      const ctx = await bridge.request<OfficeContext>(
-        'GET',
-        buildContextRoute(activeTargetApp, activeTargetHwnd)
-      );
-      if (activeTargetHwnd !== null && ctx.lockedHwnd === null) {
-        activeTargetHwnd = null;
-        activeTargetApp = 'auto';
-      }
-      const sig = computeContextSignature(ctx);
-      if (sig !== lastContextSig && mainWindow && !mainWindow.isDestroyed()) {
-        lastContextSig = sig;
-        mainWindow.webContents.send('office:contextUpdate', ctx);
-      }
-      if (getConfigSafe().preferences.autoDock && ctx.activeWindow) {
-        dockToOfficeWindow(ctx.activeWindow, false);
-      }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      const errCtx: OfficeContext = {
-        app: 'none',
-        connected: false,
-        openApps: [],
-        windows: [],
-        lockedHwnd: null,
-        activeWindow: null,
-        undoAvailable: 0,
-        reason: `Office 桥接连接异常：${msg}`,
-      };
-      const sig = computeContextSignature(errCtx);
-      if (sig !== lastContextSig && mainWindow && !mainWindow.isDestroyed()) {
-        lastContextSig = sig;
-        mainWindow.webContents.send('office:contextUpdate', errCtx);
-      }
-    } finally {
-      pollingInFlight = false;
-    }
+  if (pollTimer && interval === lastAppliedPollMs) return;
+  if (pollTimer) clearInterval(pollTimer);
+  lastAppliedPollMs = interval;
+  pollTimer = setInterval(() => {
+    void pollOnceNow();
   }, interval);
 }
 
@@ -373,37 +612,70 @@ function registerIpcHandlers(): void {
   ipcMain.handle('window:setAlwaysOnTop', (_evt, flag: boolean) => {
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.setAlwaysOnTop(Boolean(flag));
+      emitWindowUiState();
     }
   });
 
   ipcMain.handle('window:setWideMode', (_evt, wide: boolean) => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (isCollapsed) {
+      setCollapsedState(false);
+    }
     const bounds = mainWindow.getBounds();
     const targetWidth = getTargetWidth(Boolean(wide));
     if (bounds.width === targetWidth) return;
     const display = screen.getDisplayMatching(bounds);
     const work = display.workArea;
-    // Grow leftward so the right edge anchored beside Office/screen stays steady
-    let nextX = bounds.x - (targetWidth - bounds.width);
+    const side = getDockSide();
+    // Anchor the outer edge beside Office/screen steady while expanding or collapsing
+    let nextX = side === 'left' ? bounds.x : bounds.x - (targetWidth - bounds.width);
     nextX = Math.max(work.x, Math.min(nextX, work.x + work.width - targetWidth));
     lastDockActionAt = Date.now();
     mainWindow.setBounds({
       x: Math.round(nextX),
       y: bounds.y,
-      width: targetWidth,
+      width: Math.round(targetWidth),
       height: bounds.height,
     });
+    emitWindowUiState();
   });
 
   ipcMain.handle('window:dockNow', async () => {
-    try {
-      const state = await bridge.request<{ activeWindow: OfficeWindowInfo | null }>('GET', '/api/window');
-      userMovedManually = false;
-      return dockToOfficeWindow(state.activeWindow, true);
-    } catch {
-      return false;
-    }
+    const winInfo = await resolveTargetOfficeWindow();
+    userMovedManually = false;
+    const ok = dockToOfficeWindow(winInfo, true);
+    emitWindowUiState();
+    return ok;
   });
+
+  ipcMain.handle('window:setDockSide', async (_evt, side: DockSide) => {
+    const normalized: DockSide = side === 'left' ? 'left' : 'right';
+    const updated = saveConfig({
+      ...getConfigSafe(),
+      preferences: { ...getConfigSafe().preferences, dockSide: normalized },
+    });
+    currentConfig = updated;
+    lastDockedTargetKey = '';
+    userMovedManually = false;
+    const winInfo = await resolveTargetOfficeWindow();
+    if (winInfo && !winInfo.minimized) {
+      dockToOfficeWindow(winInfo, true);
+    } else if (mainWindow && !mainWindow.isDestroyed()) {
+      const b = mainWindow.getBounds();
+      const work = screen.getDisplayMatching(b).workArea;
+      const targetX = normalized === 'left' ? work.x : work.x + work.width - b.width;
+      lastDockActionAt = Date.now();
+      mainWindow.setBounds({ x: Math.round(targetX), y: b.y, width: b.width, height: b.height });
+    }
+    emitWindowUiState();
+    refreshTrayMenu();
+  });
+
+  ipcMain.handle('window:arrangeSplit', () => arrangeSplitView());
+
+  ipcMain.handle('window:setCollapsed', (_evt, collapsed: boolean) => setCollapsedState(Boolean(collapsed)));
+
+  ipcMain.handle('window:getUiState', () => getWindowUiState());
 
   ipcMain.handle('office:setTargetApp', (_evt, targetApp = 'auto') => {
     activeTargetApp = targetApp || 'auto';
@@ -470,6 +742,7 @@ function registerIpcHandlers(): void {
     registerGlobalHotkey();
     refreshTrayMenu();
     startContextPolling();
+    emitWindowUiState();
     return saved;
   });
 
@@ -700,6 +973,7 @@ if (!gotLock) {
     isQuitting = true;
     globalShortcut.unregisterAll();
     if (pollTimer) clearInterval(pollTimer);
+    if (snapTimer) clearTimeout(snapTimer);
     for (const ctrl of activeStreams.values()) {
       ctrl.abort();
     }

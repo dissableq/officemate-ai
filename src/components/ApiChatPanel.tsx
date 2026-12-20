@@ -9,7 +9,7 @@ import type {
   OfficeContext,
 } from '../types';
 import { parseAiResponseToActionPlan, stripOfficeActionBlocks } from '../utils/actionParser';
-import { buildApiSystemPrompt } from '../utils/promptBuilder';
+import { buildApiSystemPrompt, serializeOfficeContext } from '../utils/promptBuilder';
 import { formatRedactionSummary, redactSensitiveText } from '../utils/privacyRedactor';
 import { ActionPreviewCard } from './ActionPreviewCard';
 import { FormattedMessage } from './FormattedMessage';
@@ -21,6 +21,8 @@ interface ApiChatPanelProps {
   activeModelId: string;
   confirmBeforeApply: boolean;
   undoAvailable: number;
+  redactBeforeSend: boolean;
+  onToggleRedact: (next: boolean) => void;
   onChangeScope: (scope: ContextScope) => void;
   onSelectModel: (id: string) => void;
   onToggleConfirmMode: (confirm: boolean) => void;
@@ -158,6 +160,8 @@ export function ApiChatPanel({
   activeModelId,
   confirmBeforeApply,
   undoAvailable,
+  redactBeforeSend,
+  onToggleRedact,
   onChangeScope,
   onSelectModel,
   onToggleConfirmMode,
@@ -169,19 +173,14 @@ export function ApiChatPanel({
   const [customPrompts, setCustomPrompts] = useState<CustomPromptItem[]>(() => loadCustomPrompts());
   const [input, setInput] = useState('');
   const [includeContext, setIncludeContext] = useState(true);
-  const [redactBeforeSend, setRedactBeforeSend] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem('officemate_redact_enabled') === '1';
-    } catch {
-      return false;
-    }
-  });
   const [pinnedRef, setPinnedRef] = useState<{ label: string; text: string } | null>(null);
   const [privacyNotice, setPrivacyNotice] = useState('');
   const [streamingReqId, setStreamingReqId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [exportedTip, setExportedTip] = useState(false);
   const listRef = useRef<HTMLDivElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const isNearBottomRef = useRef(true);
   const activeMsgIdRef = useRef<string | null>(null);
   const streamAccRef = useRef<{ reqId: string; content: string; reasoning: string }>({
     reqId: '',
@@ -207,9 +206,13 @@ export function ApiChatPanel({
   }, [activeProfile]);
 
   useEffect(() => {
-    if (listRef.current) {
+    if (listRef.current && isNearBottomRef.current) {
       listRef.current.scrollTop = listRef.current.scrollHeight;
     }
+  }, [messages]);
+
+  useEffect(() => {
+    if (streamingReqId) return;
     try {
       if (messages.length === 0) {
         localStorage.removeItem(CHAT_STORAGE_KEY);
@@ -219,7 +222,15 @@ export function ApiChatPanel({
     } catch {
       // ignore quota errors
     }
-  }, [messages]);
+  }, [messages, streamingReqId]);
+
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    const next = Math.min(136, Math.max(54, el.scrollHeight));
+    el.style.height = `${next}px`;
+  }, [input]);
 
   useEffect(() => {
     try {
@@ -320,7 +331,7 @@ export function ApiChatPanel({
     );
   };
 
-  const handleSend = async (customText?: string) => {
+  const handleSend = async (customText?: string, replaceErrorMsgId?: string) => {
     const text = (customText ?? input).trim();
     if (!text || streamingReqId) return;
     if (!activeProfile) {
@@ -341,6 +352,17 @@ export function ApiChatPanel({
       return;
     }
 
+    const baseMessages = replaceErrorMsgId
+      ? messages.filter((m, idx) => {
+          if (m.id === replaceErrorMsgId) return false;
+          const next = messages[idx + 1];
+          if (next && next.id === replaceErrorMsgId && m.role === 'user' && m.content.trim() === text) {
+            return false;
+          }
+          return true;
+        })
+      : messages;
+
     const userMsg: ChatMessage = {
       id: `u_${Date.now()}`,
       role: 'user',
@@ -355,7 +377,7 @@ export function ApiChatPanel({
       timestamp: Date.now() + 1,
     };
 
-    const historyForApi = [...messages, userMsg]
+    const historyForApi = [...baseMessages, userMsg]
       .filter((m) => !m.error && (m.content.trim() || m.role === 'user'))
       .slice(-10)
       .map((m) => ({
@@ -389,9 +411,10 @@ export function ApiChatPanel({
     const reqId = `req_${Date.now()}`;
     activeMsgIdRef.current = assistantMsgId;
     streamAccRef.current = { reqId, content: '', reasoning: '' };
+    isNearBottomRef.current = true;
     setStreamingReqId(reqId);
     if (!customText) setInput('');
-    setMessages((prev) => [...prev, userMsg, assistantMsg]);
+    setMessages([...baseMessages, userMsg, assistantMsg]);
 
     const res = await window.workbenchAPI.startChatStream(reqId, activeProfile.id, [
       { role: 'system', content: sysPrompt },
@@ -399,6 +422,7 @@ export function ApiChatPanel({
     ]);
     if (!res.ok) {
       setStreamingReqId(null);
+      activeMsgIdRef.current = null;
       setMessages((prev) =>
         prev.map((m) => (m.id === assistantMsgId ? { ...m, error: res.error || '启动流式请求失败' } : m))
       );
@@ -473,7 +497,14 @@ export function ApiChatPanel({
         </div>
       </div>
 
-      <div className="chat-messages" ref={listRef}>
+      <div
+        className="chat-messages"
+        ref={listRef}
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          isNearBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 96;
+        }}
+      >
         {needsApiKey && activeProfile && (
           <div className="msg-error" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
             <span>当前模型「{activeProfile.name}」未配置 API Key，请前往设置填写。</span>
@@ -559,8 +590,10 @@ export function ApiChatPanel({
                         type="button"
                         className="mini-btn"
                         onClick={() => {
-                          const lastUser = [...messages].reverse().find((m) => m.role === 'user');
-                          if (lastUser) void handleSend(lastUser.content);
+                          const msgIdx = messages.findIndex((m) => m.id === msg.id);
+                          const prevUser = msgIdx > 0 ? [...messages.slice(0, msgIdx)].reverse().find((m) => m.role === 'user') : undefined;
+                          const lastUser = prevUser || [...messages].reverse().find((m) => m.role === 'user');
+                          if (lastUser) void handleSend(lastUser.content, msg.id);
                         }}
                       >
                         <RefreshCw size={11} />
@@ -634,15 +667,7 @@ export function ApiChatPanel({
               <input
                 type="checkbox"
                 checked={redactBeforeSend}
-                onChange={(e) => {
-                  const next = e.target.checked;
-                  setRedactBeforeSend(next);
-                  try {
-                    localStorage.setItem('officemate_redact_enabled', next ? '1' : '0');
-                  } catch {
-                    // ignore
-                  }
-                }}
+                onChange={(e) => onToggleRedact(e.target.checked)}
               />
               <span>发送前脱敏</span>
             </label>
@@ -654,8 +679,8 @@ export function ApiChatPanel({
                 title="把当前文档钉选为跨文档参考，再切换到另一份 Word/Excel/PPT 即可引用写入"
                 onClick={() => {
                   const label = context.workbookName || context.documentName || context.presentationName || context.app.toUpperCase();
-                  const snippet = buildApiSystemPrompt(context, scope);
-                  setPinnedRef({ label, text: snippet.slice(0, 5000) });
+                  const snippet = serializeOfficeContext(context, scope);
+                  setPinnedRef({ label, text: snippet.slice(0, 6000) });
                   setPrivacyNotice(`已钉选「${label}」为跨文档参考，切换到其他文档即可联动引用。`);
                 }}
               >
@@ -717,6 +742,7 @@ export function ApiChatPanel({
         )}
         <div className="composer-input-row">
           <textarea
+            ref={textareaRef}
             className="composer-textarea"
             placeholder="输入需求，例如：帮我把整篇文档按商务风格排版并加页码，或对整张表美化并设置横向打印（Enter 发送）"
             value={input}

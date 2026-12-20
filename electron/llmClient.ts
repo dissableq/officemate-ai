@@ -243,21 +243,27 @@ export async function streamChatCompletion(
     }
     await readSseLines(resp, (dataStr) => {
       if (!dataStr || dataStr === '[DONE]') return;
+      let evt: {
+        type?: string;
+        delta?: { type?: string; text?: string; thinking?: string };
+        error?: { message?: string };
+      };
       try {
-        const evt = JSON.parse(dataStr) as {
-          type?: string;
-          delta?: { type?: string; text?: string; thinking?: string };
-        };
-        if (evt.type === 'content_block_delta') {
-          if (evt.delta?.thinking) {
-            onChunk(undefined, evt.delta.thinking);
-          }
-          if (evt.delta?.text) {
-            onChunk(evt.delta.text, undefined);
-          }
-        }
+        evt = JSON.parse(dataStr) as typeof evt;
       } catch {
         // ignore partial keepalive frames
+        return;
+      }
+      if (evt.type === 'error' || evt.error?.message) {
+        throw new Error(evt.error?.message || '模型流式响应发生错误。');
+      }
+      if (evt.type === 'content_block_delta') {
+        if (evt.delta?.thinking) {
+          onChunk(undefined, evt.delta.thinking);
+        }
+        if (evt.delta?.text) {
+          onChunk(evt.delta.text, undefined);
+        }
       }
     });
     return;
@@ -303,22 +309,28 @@ export async function streamChatCompletion(
 
   await readSseLines(resp, (dataStr) => {
     if (!dataStr || dataStr === '[DONE]') return;
+    let evt: {
+      choices?: Array<{
+        delta?: { content?: string; reasoning_content?: string; reasoning?: string };
+      }>;
+      error?: { message?: string };
+    };
     try {
-      const evt = JSON.parse(dataStr) as {
-        choices?: Array<{
-          delta?: { content?: string; reasoning_content?: string; reasoning?: string };
-        }>;
-      };
-      const delta = evt.choices?.[0]?.delta;
-      const reasoning = delta?.reasoning_content || delta?.reasoning;
-      if (reasoning) {
-        onChunk(undefined, reasoning);
-      }
-      if (delta?.content) {
-        onChunk(delta.content, undefined);
-      }
+      evt = JSON.parse(dataStr) as typeof evt;
     } catch {
       // ignore malformed SSE keepalive line
+      return;
+    }
+    if (evt.error?.message) {
+      throw new Error(evt.error.message);
+    }
+    const delta = evt.choices?.[0]?.delta;
+    const reasoning = delta?.reasoning_content || delta?.reasoning;
+    if (reasoning) {
+      onChunk(undefined, reasoning);
+    }
+    if (delta?.content) {
+      onChunk(delta.content, undefined);
     }
   });
 }

@@ -1,5 +1,6 @@
 export type OfficeAppType = 'excel' | 'word' | 'ppt' | 'none';
 export type ContextScope = 'document' | 'selection';
+export type DockSide = 'right' | 'left';
 
 export interface WindowRect {
   left: number;
@@ -17,6 +18,7 @@ export interface OfficeWindowInfo {
   rect: WindowRect;
   minimized: boolean;
   maximized: boolean;
+  dpiAware?: boolean;
 }
 
 export interface PptShapeInfo {
@@ -207,6 +209,7 @@ export interface WebAiPresetTemplate {
 export interface WorkbenchPreferences {
   confirmBeforeApply: boolean;
   autoDock: boolean;
+  dockSide?: DockSide;
   alwaysOnTop: boolean;
   wideMode: boolean;
   pollIntervalMs: number;
@@ -214,6 +217,15 @@ export interface WorkbenchPreferences {
   autoWideOnWebAi: boolean;
   globalShortcut: string;
   defaultScope?: ContextScope;
+  redactBeforeSend?: boolean;
+}
+
+export interface WindowUiState {
+  dockSide: DockSide;
+  collapsed: boolean;
+  dockPaused: boolean;
+  wideMode: boolean;
+  alwaysOnTop: boolean;
 }
 
 export interface WorkbenchConfig {
@@ -251,6 +263,12 @@ export interface WorkbenchAPI {
   setAlwaysOnTop: (flag: boolean) => Promise<void>;
   setWideMode: (wide: boolean) => Promise<void>;
   dockToOfficeNow: () => Promise<boolean>;
+  setDockSide: (side: DockSide) => Promise<void>;
+  arrangeSplitView: () => Promise<{ ok: boolean; message?: string }>;
+  setCollapsed: (collapsed: boolean) => Promise<boolean>;
+  getWindowUiState: () => Promise<WindowUiState>;
+  onWindowStateChange: (cb: (state: WindowUiState) => void) => () => void;
+  onConfigUpdated: (cb: (cfg: WorkbenchConfig) => void) => () => void;
 
   // Office bridge
   getOfficeContext: (app?: string, hwnd?: number | null) => Promise<OfficeContext>;

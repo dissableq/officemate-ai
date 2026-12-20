@@ -1,13 +1,15 @@
 import { useState } from 'react';
-import { ChevronDown, ChevronUp, Copy, FileSpreadsheet, RefreshCw, Wand2 } from 'lucide-react';
+import { ChevronDown, ChevronUp, Copy, FileSpreadsheet, RefreshCw, RotateCcw, Wand2 } from 'lucide-react';
 import type { OfficeAction, OfficeAppType, OfficeContext } from '../types';
 
 interface ContextBarProps {
   context: OfficeContext | null;
   targetWindowValue: string;
+  undoAvailable?: number;
   onChangeTargetWindow: (val: string) => void;
   onRefresh: () => void;
   onOpenDemoExcel: () => void;
+  onUndo?: () => void;
   onQuickAction?: (actions: OfficeAction[], label: string) => Promise<void>;
   onNotify: (msg: string) => void;
 }
@@ -197,9 +199,11 @@ function buildCopyText(ctx: OfficeContext): string {
 export function ContextBar({
   context,
   targetWindowValue,
+  undoAvailable = 0,
   onChangeTargetWindow,
   onRefresh,
   onOpenDemoExcel,
+  onUndo,
   onQuickAction,
   onNotify,
 }: ContextBarProps) {
@@ -327,6 +331,18 @@ export function ContextBar({
             >
               <FileSpreadsheet size={12} />
               <span>示例表格</span>
+            </button>
+          )}
+
+          {connected && undoAvailable > 0 && onUndo && (
+            <button
+              type="button"
+              className="mini-btn"
+              onClick={onUndo}
+              title={`撤销上一批写入 Office 的修改（可撤销 ${undoAvailable} 步）`}
+            >
+              <RotateCcw size={12} />
+              <span>撤销 ({undoAvailable})</span>
             </button>
           )}
 

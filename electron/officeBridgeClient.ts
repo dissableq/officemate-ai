@@ -174,7 +174,7 @@ export class OfficeBridgeClient {
         !this.proc ||
         this.proc.killed ||
         /ECONNREFUSED|ECONNRESET|fetch failed/i.test(msg);
-      if (isConnLost && method === 'GET') {
+      if (isConnLost && (method === 'GET' || route === '/api/actions/preview')) {
         this.stop();
         await this.ensureStarted();
         return await this.doFetch<T>(method, route, body);

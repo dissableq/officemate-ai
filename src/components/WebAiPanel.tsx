@@ -32,6 +32,8 @@ interface WebAiPanelProps {
   activeSiteId: string;
   wideMode: boolean;
   undoAvailable: number;
+  redactBeforeSend: boolean;
+  onToggleRedact: (next: boolean) => void;
   onChangeScope: (scope: ContextScope) => void;
   onSelectSite: (id: string) => void;
   onToggleWide: () => void;
@@ -168,6 +170,8 @@ export function WebAiPanel({
   activeSiteId,
   wideMode,
   undoAvailable,
+  redactBeforeSend,
+  onToggleRedact,
   onChangeScope,
   onSelectSite,
   onToggleWide,
@@ -180,13 +184,6 @@ export function WebAiPanel({
 
   const webviewRefs = useRef<Record<string, Electron.WebviewTag | null>>({});
   const [instruction, setInstruction] = useState('');
-  const [redactBeforeSend, setRedactBeforeSend] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem('officemate_redact_enabled') === '1';
-    } catch {
-      return false;
-    }
-  });
   const [statusTip, setStatusTip] = useState<string>('');
   const [parsedPlan, setParsedPlan] = useState<ActionPlan | null>(null);
   const [planStatus, setPlanStatus] = useState<'pending' | 'applied' | 'failed' | 'undone'>('pending');
@@ -229,6 +226,7 @@ export function WebAiPanel({
     }
 
     try {
+      activeWebview.focus();
       const res = (await activeWebview.executeJavaScript(
         INJECT_PROMPT_SCRIPT(fullPrompt),
         true
@@ -325,7 +323,15 @@ export function WebAiPanel({
           <button
             type="button"
             className="icon-btn"
-            onClick={() => activeWebview?.goBack()}
+            onClick={() => {
+              try {
+                if (activeWebview && activeWebview.canGoBack()) {
+                  activeWebview.goBack();
+                }
+              } catch {
+                // ignore when webview is not yet ready
+              }
+            }}
             title="后退"
           >
             <ArrowLeft size={13} />
@@ -333,7 +339,13 @@ export function WebAiPanel({
           <button
             type="button"
             className="icon-btn"
-            onClick={() => activeWebview?.reload()}
+            onClick={() => {
+              try {
+                activeWebview?.reload();
+              } catch {
+                // ignore when webview is not yet ready
+              }
+            }}
             title="刷新网页"
           >
             <RefreshCw size={13} />
@@ -397,15 +409,7 @@ export function WebAiPanel({
             <input
               type="checkbox"
               checked={redactBeforeSend}
-              onChange={(e) => {
-                const next = e.target.checked;
-                setRedactBeforeSend(next);
-                try {
-                  localStorage.setItem('officemate_redact_enabled', next ? '1' : '0');
-                } catch {
-                  // ignore
-                }
-              }}
+              onChange={(e) => onToggleRedact(e.target.checked)}
             />
             <span>脱敏</span>
           </label>
@@ -452,9 +456,22 @@ export function WebAiPanel({
             type="button"
             className="mini-btn"
             onClick={async () => {
-              const ctxPrompt = buildWebAiPrompt('（仅附带当前文档上下文，请在下方补充你的具体要求）', context, scope);
+              let ctxPrompt = buildWebAiPrompt('（仅附带当前文档上下文，请在下方补充你的具体要求）', context, scope);
+              let redTip = '';
+              if (redactBeforeSend) {
+                const r = redactSensitiveText(ctxPrompt);
+                ctxPrompt = r.redactedText;
+                redTip = formatRedactionSummary(r);
+              }
               await window.workbenchAPI.writeClipboardText(ctxPrompt);
-              setStatusTip('已将当前文档上下文复制到剪贴板，可直接粘贴到任意网页 AI。');
+              if (redTip) {
+                onNotify?.(redTip);
+              }
+              setStatusTip(
+                redTip
+                  ? `已脱敏并复制当前文档上下文到剪贴板（${redTip}）。`
+                  : '已将当前文档上下文复制到剪贴板，可直接粘贴到任意网页 AI。'
+              );
             }}
             title="仅复制当前 Office 文档上下文到剪贴板"
           >

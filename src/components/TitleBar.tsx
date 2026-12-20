@@ -1,24 +1,35 @@
 import {
   Anchor,
+  Columns2,
+  Command,
   Maximize2,
   Minimize2,
   Minus,
+  PanelLeft,
+  PanelLeftClose,
+  PanelRight,
+  PanelRightClose,
   Pin,
   PinOff,
   X,
 } from 'lucide-react';
-import type { OfficeAppType } from '../types';
+import type { DockSide, OfficeAppType } from '../types';
 import logoImg from '../assets/logo.png';
 
 interface TitleBarProps {
   activeApp: OfficeAppType;
   connected: boolean;
   autoDock: boolean;
+  dockSide: DockSide;
+  dockPaused: boolean;
   alwaysOnTop: boolean;
   wideMode: boolean;
   minimizeToTray: boolean;
   onToggleDock: () => void;
-  onDockNow: () => void;
+  onArrangeSplit: () => void;
+  onToggleDockSide: () => void;
+  onCollapse: () => void;
+  onOpenPalette: () => void;
   onToggleTop: () => void;
   onToggleWide: () => void;
   onMinimize: () => void;
@@ -36,11 +47,16 @@ export function TitleBar({
   activeApp,
   connected,
   autoDock,
+  dockSide,
+  dockPaused,
   alwaysOnTop,
   wideMode,
   minimizeToTray,
   onToggleDock,
-  onDockNow,
+  onArrangeSplit,
+  onToggleDockSide,
+  onCollapse,
+  onOpenPalette,
   onToggleTop,
   onToggleWide,
   onMinimize,
@@ -48,10 +64,16 @@ export function TitleBar({
 }: TitleBarProps) {
   const badgeText =
     activeApp === 'none'
-      ? '等待连接 Office'
+      ? '等待连接'
       : connected
         ? APP_LABEL[activeApp]
-        : `${activeApp.toUpperCase()} 待打开文档`;
+        : `${activeApp.toUpperCase()} 待打开`;
+
+  const dockTitle = autoDock
+    ? dockPaused
+      ? '已手动移动，点击立即重新吸附到 Office'
+      : '贴边自动吸附已开启（点击关闭）'
+    : '点击开启自动贴边吸附到 Office';
 
   return (
     <header className="title-bar">
@@ -67,13 +89,47 @@ export function TitleBar({
       <div className="title-actions">
         <button
           type="button"
-          className={`icon-btn ${autoDock ? 'active' : ''}`}
+          className="icon-btn"
+          onClick={onOpenPalette}
+          title="快捷命令面板 (Ctrl+K)"
+        >
+          <Command size={13} />
+        </button>
+
+        <button
+          type="button"
+          className="icon-btn"
+          onClick={onArrangeSplit}
+          title="一键与 Office 并排分屏（不遮挡表格/文档）"
+        >
+          <Columns2 size={13} />
+        </button>
+
+        <button
+          type="button"
+          className={`icon-btn ${autoDock ? (dockPaused ? 'paused' : 'active') : ''}`}
           onClick={onToggleDock}
-          onDoubleClick={onDockNow}
-          title={autoDock ? '贴边自动吸附已开启（双击立即吸附）' : '点击开启贴边吸附'}
+          title={dockTitle}
         >
           <Anchor size={13} />
-          <span>吸附</span>
+        </button>
+
+        <button
+          type="button"
+          className="icon-btn"
+          onClick={onToggleDockSide}
+          title={dockSide === 'right' ? '切换为左侧停靠（当前靠右）' : '切换为右侧停靠（当前靠左）'}
+        >
+          {dockSide === 'right' ? <PanelLeft size={13} /> : <PanelRight size={13} />}
+        </button>
+
+        <button
+          type="button"
+          className="icon-btn"
+          onClick={onCollapse}
+          title="收起到屏幕边缘悬浮条"
+        >
+          {dockSide === 'right' ? <PanelRightClose size={13} /> : <PanelLeftClose size={13} />}
         </button>
 
         <button
@@ -102,7 +158,7 @@ export function TitleBar({
           type="button"
           className="icon-btn danger"
           onClick={onClose}
-          title={minimizeToTray ? '最小化到系统托盘（右键托盘可退出，Alt+Shift+O 唤起）' : '关闭'}
+          title={minimizeToTray ? '最小化到系统托盘（右键托盘可退出）' : '关闭'}
         >
           <X size={14} />
         </button>

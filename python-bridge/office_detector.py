@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ctypes
+from ctypes import wintypes
 from typing import Any, Optional
 import pywintypes
 import win32con
@@ -13,13 +14,66 @@ OFFICE_CLASS_MAP: dict[str, str] = {
     "PPTFrameClass": "ppt",
 }
 
+DWMWA_EXTENDED_FRAME_BOUNDS = 9
 _USER32 = ctypes.windll.user32
+
+
+class _RECT(ctypes.Structure):
+    _fields_ = [
+        ("left", ctypes.c_long),
+        ("top", ctypes.c_long),
+        ("right", ctypes.c_long),
+        ("bottom", ctypes.c_long),
+    ]
+
+
+def _enable_dpi_awareness() -> bool:
+    """Enable Per-Monitor V2 DPI awareness so DWM bounds match Electron physical coordinates."""
+    try:
+        fn = getattr(_USER32, "SetProcessDpiAwarenessContext", None)
+        if fn and fn(ctypes.c_void_p(-4)):
+            return True
+    except Exception:
+        pass
+    try:
+        shcore = ctypes.windll.shcore
+        if shcore.SetProcessDpiAwareness(2) == 0:
+            return True
+    except Exception:
+        pass
+    try:
+        if _USER32.SetProcessDPIAware():
+            return True
+    except Exception:
+        pass
+    return False
+
+
+_DPI_AWARE = _enable_dpi_awareness()
 
 _last_active_hwnd: Optional[int] = None
 _last_active_app: Optional[str] = None
 _last_hwnd_by_app: dict[str, int] = {}
 _known_hwnds: set[int] = set()
-_known_titles: dict[int, str] = {}
+
+
+def _get_visible_window_rect(hwnd: int) -> tuple[int, int, int, int]:
+    """Return DWM visible frame bounds (without ~7px invisible Windows 10/11 drop-shadow border)."""
+    try:
+        dwmapi = ctypes.windll.dwmapi
+        rect = _RECT()
+        res = dwmapi.DwmGetWindowAttribute(
+            wintypes.HWND(hwnd),
+            wintypes.DWORD(DWMWA_EXTENDED_FRAME_BOUNDS),
+            ctypes.byref(rect),
+            wintypes.DWORD(ctypes.sizeof(rect)),
+        )
+        if res == 0 and rect.right > rect.left and rect.bottom > rect.top:
+            return int(rect.left), int(rect.top), int(rect.right), int(rect.bottom)
+    except Exception:
+        pass
+    left, top, right, bottom = win32gui.GetWindowRect(hwnd)
+    return int(left), int(top), int(right), int(bottom)
 
 
 def _is_zoomed(hwnd: int) -> bool:
@@ -40,7 +94,7 @@ def _safe_window_info(hwnd: int) -> Optional[dict[str, Any]]:
         if not app:
             return None
         title = win32gui.GetWindowText(hwnd) or ""
-        left, top, right, bottom = win32gui.GetWindowRect(hwnd)
+        left, top, right, bottom = _get_visible_window_rect(hwnd)
         minimized = bool(win32gui.IsIconic(hwnd))
         maximized = _is_zoomed(hwnd)
         return {
@@ -57,6 +111,7 @@ def _safe_window_info(hwnd: int) -> Optional[dict[str, Any]]:
             },
             "minimized": minimized,
             "maximized": maximized,
+            "dpiAware": bool(_DPI_AWARE),
         }
     except pywintypes.error:
         return None
@@ -93,21 +148,54 @@ def _resolve_root_office_window(hwnd: int) -> Optional[dict[str, Any]]:
         return None
 
 
+def arrange_office_window(
+    hwnd: int, left: int, top: int, width: int, height: int
+) -> dict[str, Any]:
+    """Move & resize an Office window so its DWM visible frame lands flush on the requested rectangle."""
+    if not hwnd or not win32gui.IsWindow(hwnd):
+        return {"ok": False, "error": "目标 Office 窗口已关闭或无效。"}
+    try:
+        cls = win32gui.GetClassName(hwnd)
+        if cls not in OFFICE_CLASS_MAP:
+            return {"ok": False, "error": "目标窗口不是受支持的 Office 应用。"}
+
+        if win32gui.IsIconic(hwnd) or _is_zoomed(hwnd):
+            win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+
+        wl, wt, wr, wb = win32gui.GetWindowRect(hwnd)
+        vl, vt, vr, vb = _get_visible_window_rect(hwnd)
+        pad_left = max(0, vl - wl)
+        pad_top = max(0, vt - wt)
+        pad_right = max(0, wr - vr)
+        pad_bottom = max(0, wb - vb)
+
+        win32gui.SetWindowPos(
+            hwnd,
+            0,
+            int(left - pad_left),
+            int(top - pad_top),
+            int(max(240, width) + pad_left + pad_right),
+            int(max(240, height) + pad_top + pad_bottom),
+            win32con.SWP_NOZORDER | win32con.SWP_NOACTIVATE,
+        )
+        return {"ok": True, "window": _safe_window_info(hwnd)}
+    except pywintypes.error as err:
+        return {"ok": False, "error": f"调整 Office 窗口位置失败：{err}"}
+
+
 def get_active_office_state() -> dict[str, Any]:
     """Detect active/recent/newly-opened Office window and list all open Office windows."""
-    global _last_active_hwnd, _last_active_app, _known_hwnds, _known_titles
+    global _last_active_hwnd, _last_active_app, _known_hwnds
 
     windows = _enum_office_windows()
     open_apps: list[str] = []
     window_by_app: dict[str, dict[str, Any]] = {}
     current_hwnds: set[int] = set()
-    current_titles: dict[int, str] = {}
 
     for w in windows:
         hwnd = int(w["hwnd"])
         app = str(w["app"])
         current_hwnds.add(hwnd)
-        current_titles[hwnd] = str(w.get("title") or "")
         if app not in open_apps:
             open_apps.append(app)
             window_by_app[app] = w
@@ -120,21 +208,13 @@ def get_active_office_state() -> dict[str, Any]:
         elif app_name not in window_by_app:
             _last_hwnd_by_app.pop(app_name, None)
 
-    # Auto-attach immediately when a brand new Office window appears or an existing window opens a new doc
+    # Auto-attach only when a genuinely new Office window appears (ignore background title changes like autosave)
     changed_windows = [
         w
         for w in windows
-        if not w["minimized"]
-        and (
-            int(w["hwnd"]) not in _known_hwnds
-            or (
-                _known_titles.get(int(w["hwnd"])) is not None
-                and _known_titles.get(int(w["hwnd"])) != str(w.get("title") or "")
-            )
-        )
+        if not w["minimized"] and int(w["hwnd"]) not in _known_hwnds
     ]
     _known_hwnds = current_hwnds
-    _known_titles = current_titles
 
     fg_hwnd = 0
     try:

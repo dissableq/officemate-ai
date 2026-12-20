@@ -16,7 +16,7 @@ from excel_ops import (
     open_demo_excel_workbook,
     set_preferred_excel_hwnd,
 )
-from office_detector import get_active_office_state
+from office_detector import arrange_office_window, get_active_office_state
 from ppt_ops import get_ppt_context, set_preferred_ppt_hwnd
 from word_ops import get_word_context, set_preferred_word_hwnd
 
@@ -174,7 +174,16 @@ class BridgeHandler(BaseHTTPRequestHandler):
             return
 
         if parsed.path == "/api/window":
-            self._send_json(200, get_active_office_state())
+            qs = parse_qs(parsed.query)
+            hwnd_raw = (qs.get("hwnd") or [""])[0].strip()
+            target_hwnd = int(hwnd_raw) if hwnd_raw.isdigit() else None
+            state = get_active_office_state()
+            if target_hwnd is not None:
+                for w in state.get("windows") or []:
+                    if int(w["hwnd"]) == target_hwnd:
+                        state["activeWindow"] = w
+                        break
+            self._send_json(200, state)
             return
 
         if parsed.path == "/api/context":
@@ -215,6 +224,19 @@ class BridgeHandler(BaseHTTPRequestHandler):
 
             if parsed.path == "/api/demo/open-excel":
                 self._send_json(200, open_demo_excel_workbook())
+                return
+
+            if parsed.path == "/api/window/arrange":
+                try:
+                    hwnd = int(body["hwnd"])
+                    left = int(body["left"])
+                    top = int(body["top"])
+                    width = int(body["width"])
+                    height = int(body["height"])
+                except (KeyError, TypeError, ValueError) as parse_err:
+                    self._send_json(400, {"ok": False, "error": f"Invalid arrange params: {parse_err}"})
+                    return
+                self._send_json(200, arrange_office_window(hwnd, left, top, width, height))
                 return
 
             self._send_json(404, {"ok": False, "error": f"Not found: {parsed.path}"})
