@@ -186,6 +186,9 @@ export function getDefaultConfig(): WorkbenchConfig {
       defaultScope: 'document',
       redactBeforeSend: false,
       themeMode: 'system',
+      updateNetworkMode: 'auto',
+      customUpdateMirror: '',
+      autoCheckUpdate: true,
     },
   };
 }
@@ -300,6 +303,15 @@ export function loadConfig(): WorkbenchConfig {
           parsed.preferences?.themeMode === 'dark' || parsed.preferences?.themeMode === 'light'
             ? parsed.preferences.themeMode
             : 'system',
+        updateNetworkMode:
+          parsed.preferences?.updateNetworkMode === 'direct' || parsed.preferences?.updateNetworkMode === 'mirror'
+            ? parsed.preferences.updateNetworkMode
+            : 'auto',
+        customUpdateMirror:
+          typeof parsed.preferences?.customUpdateMirror === 'string'
+            ? parsed.preferences.customUpdateMirror.trim()
+            : '',
+        autoCheckUpdate: parsed.preferences?.autoCheckUpdate !== false,
       },
     };
   } catch {

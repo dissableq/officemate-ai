@@ -12,12 +12,14 @@ import type {
   ThemeMode,
   UndoResponse,
   UpdateCheckResult,
+  UpdateNetworkMode,
   WindowUiState,
   WorkbenchConfig,
 } from '../src/types';
 import { fetchModels, streamChatCompletion, testModelConnection } from './llmClient';
 import { OfficeBridgeClient } from './officeBridgeClient';
 import { loadConfig, MODEL_PRESET_TEMPLATES, saveConfig, WEB_AI_PRESET_TEMPLATES } from './store';
+import { checkUpdatesSmart } from './updateClient';
 
 const NARROW_WIDTH = 470;
 const WIDE_WIDTH = 900;
@@ -289,19 +291,6 @@ function resolveAppIconPath(): string | undefined {
 function applyThemeSource(mode?: ThemeMode): void {
   const normalized: ThemeMode = mode === 'dark' || mode === 'light' ? mode : 'system';
   nativeTheme.themeSource = normalized;
-}
-
-function isNewerVersion(latest: string, current: string): boolean {
-  const parse = (v: string): [number, number, number] => {
-    const parts = v.replace(/^v/i, '').trim().split('.').map((n) => Number.parseInt(n, 10) || 0);
-    return [parts[0] || 0, parts[1] || 0, parts[2] || 0];
-  };
-  const a = parse(latest);
-  const b = parse(current);
-  for (let i = 0; i < 3; i++) {
-    if (a[i] !== b[i]) return a[i] > b[i];
-  }
-  return false;
 }
 
 function createMainWindow(): void {
@@ -921,51 +910,24 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle('app:getVersion', () => app.getVersion());
 
-  ipcMain.handle('app:checkUpdate', async (): Promise<UpdateCheckResult> => {
-    const currentVersion = app.getVersion();
-    try {
-      const resp = await fetch('https://api.github.com/repos/dissableq/officemate-ai/releases/latest', {
-        headers: {
-          Accept: 'application/vnd.github+json',
-          'User-Agent': `OfficeMate-AI/${currentVersion}`,
-        },
-        signal: AbortSignal.timeout(10000),
-      });
-      if (!resp.ok) {
-        return {
-          ok: false,
-          currentVersion,
-          error: `检查更新失败 (HTTP ${resp.status})`,
-        };
-      }
-      const data = (await resp.json()) as {
-        tag_name?: string;
-        html_url?: string;
-        body?: string;
-        assets?: Array<{ name?: string; browser_download_url?: string }>;
-      };
-      const tag = (data.tag_name || '').trim();
-      const latestVersion = tag.replace(/^v/i, '');
-      const exeAsset = (data.assets || []).find(
-        (a) => typeof a.name === 'string' && a.name.toLowerCase().endsWith('.exe')
-      );
-      return {
-        ok: true,
-        currentVersion,
-        latestVersion,
-        hasUpdate: Boolean(latestVersion && isNewerVersion(latestVersion, currentVersion)),
-        releaseUrl: data.html_url || 'https://github.com/dissableq/officemate-ai/releases/latest',
-        downloadUrl: exeAsset?.browser_download_url || data.html_url,
-        releaseNotes: typeof data.body === 'string' ? data.body.slice(0, 600) : undefined,
-      };
-    } catch (err) {
-      return {
-        ok: false,
-        currentVersion,
-        error: err instanceof Error ? err.message : String(err),
-      };
+  ipcMain.handle(
+    'app:checkUpdate',
+    async (
+      _evt,
+      override?: { mode?: UpdateNetworkMode; customMirror?: string }
+    ): Promise<UpdateCheckResult> => {
+      const cfg = getConfigSafe();
+      const mode: UpdateNetworkMode =
+        override?.mode === 'direct' || override?.mode === 'mirror' || override?.mode === 'auto'
+          ? override.mode
+          : cfg.preferences.updateNetworkMode || 'auto';
+      const customMirror =
+        override?.customMirror !== undefined
+          ? override.customMirror
+          : cfg.preferences.customUpdateMirror || '';
+      return checkUpdatesSmart(app.getVersion(), mode, customMirror);
     }
-  });
+  );
 }
 
 const gotLock = app.requestSingleInstanceLock();

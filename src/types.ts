@@ -2,6 +2,14 @@ export type OfficeAppType = 'excel' | 'word' | 'ppt' | 'none';
 export type ContextScope = 'document' | 'selection';
 export type DockSide = 'right' | 'left';
 export type ThemeMode = 'system' | 'light' | 'dark';
+export type UpdateNetworkMode = 'auto' | 'direct' | 'mirror';
+
+export interface UpdateMirrorOption {
+  label: string;
+  url: string;
+  latencyMs: number;
+  isDirect: boolean;
+}
 
 export interface WindowRect {
   left: number;
@@ -220,6 +228,9 @@ export interface WorkbenchPreferences {
   defaultScope?: ContextScope;
   redactBeforeSend?: boolean;
   themeMode?: ThemeMode;
+  updateNetworkMode?: UpdateNetworkMode;
+  customUpdateMirror?: string;
+  autoCheckUpdate?: boolean;
 }
 
 export interface UpdateCheckResult {
@@ -230,6 +241,11 @@ export interface UpdateCheckResult {
   releaseUrl?: string;
   downloadUrl?: string;
   releaseNotes?: string;
+  networkEnv?: 'direct' | 'system_proxy' | 'china_mirror';
+  networkSummary?: string;
+  usedMirror?: string;
+  latencyMs?: number;
+  downloadCandidates?: UpdateMirrorOption[];
   error?: string;
 }
 
@@ -323,7 +339,7 @@ export interface WorkbenchAPI {
   writeClipboardText: (text: string) => Promise<void>;
   openExternalUrl: (url: string) => Promise<void>;
   getAppVersion: () => Promise<string>;
-  checkForUpdates: () => Promise<UpdateCheckResult>;
+  checkForUpdates: (override?: { mode?: UpdateNetworkMode; customMirror?: string }) => Promise<UpdateCheckResult>;
 }
 
 declare global {

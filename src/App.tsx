@@ -25,6 +25,7 @@ import type {
   OfficeAction,
   OfficeContext,
   ThemeMode,
+  UpdateCheckResult,
   WebAiPresetTemplate,
   WindowUiState,
   WorkbenchConfig,
@@ -63,6 +64,7 @@ export function App() {
   const [webVisited, setWebVisited] = useState(false);
   const [toast, setToast] = useState<ToastState>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [latestUpdate, setLatestUpdate] = useState<UpdateCheckResult | null>(null);
   const [windowState, setWindowState] = useState<WindowUiState>({
     dockSide: 'right',
     collapsed: false,
@@ -158,10 +160,27 @@ export function App() {
     const unsubCfg = window.workbenchAPI.onConfigUpdated((nextCfg) => {
       setConfig(nextCfg);
     });
+
+    const silentUpdateTimer = window.setTimeout(() => {
+      void window.workbenchAPI
+        .getConfig()
+        .then((cfg) => {
+          if (cfg.preferences.autoCheckUpdate === false) return null;
+          return window.workbenchAPI.checkForUpdates();
+        })
+        .then((res) => {
+          if (res && res.ok && res.hasUpdate) {
+            setLatestUpdate(res);
+          }
+        })
+        .catch(() => {});
+    }, 5000);
+
     return () => {
       unsubCtx();
       unsubWin();
       unsubCfg();
+      window.clearTimeout(silentUpdateTimer);
       if (toastTimerRef.current !== null) {
         window.clearTimeout(toastTimerRef.current);
       }
@@ -369,15 +388,22 @@ export function App() {
   };
 
   const handleCheckUpdateCommand = async () => {
-    showToast('正在检查最新版本...', 'info');
+    showToast('正在智能检测网络环境并检查更新...', 'info');
     const res = await window.workbenchAPI.checkForUpdates();
+    setLatestUpdate(res);
     if (!res.ok) {
       showToast(res.error || '检查更新失败，请稍后重试', 'error');
     } else if (res.hasUpdate && res.latestVersion) {
-      showToast(`发现新版本 v${res.latestVersion}（当前 v${res.currentVersion}），可前往「账号与设置」底部下载安装`, 'success');
+      showToast(
+        `发现新版本 v${res.latestVersion}${res.networkSummary ? `（${res.networkSummary}）` : ''}，可前往「账号与设置」下载安装`,
+        'success'
+      );
       setActiveTab('settings');
     } else {
-      showToast(`当前已是最新版本 v${res.currentVersion}`, 'success');
+      showToast(
+        `当前已是最新版本 v${res.currentVersion}${res.networkSummary ? `（${res.networkSummary}）` : ''}`,
+        'success'
+      );
     }
   };
 
@@ -692,6 +718,7 @@ export function App() {
           >
             <SlidersHorizontal size={14} />
             <span>账号与设置</span>
+            {latestUpdate?.hasUpdate && <span className="nav-badge">新</span>}
           </button>
         </nav>
       </div>
@@ -852,6 +879,8 @@ export function App() {
             modelPresets={modelPresets}
             webPresets={webPresets}
             initialFocus={settingsFocus}
+            initialUpdateResult={latestUpdate}
+            onUpdateChecked={setLatestUpdate}
             onConsumeFocus={() => setSettingsFocus(null)}
             onSaveConfig={updateConfig}
             onProviderAdded={(kind) => {

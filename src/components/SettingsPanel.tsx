@@ -18,6 +18,7 @@ import type {
   ModelProfile,
   ThemeMode,
   UpdateCheckResult,
+  UpdateNetworkMode,
   WebAiPresetTemplate,
   WebAiSite,
   WorkbenchConfig,
@@ -29,6 +30,8 @@ interface SettingsPanelProps {
   modelPresets: ModelPresetTemplate[];
   webPresets: WebAiPresetTemplate[];
   initialFocus?: 'api' | 'web' | null;
+  initialUpdateResult?: UpdateCheckResult | null;
+  onUpdateChecked?: (res: UpdateCheckResult) => void;
   onConsumeFocus?: () => void;
   onSaveConfig: (next: WorkbenchConfig) => Promise<void>;
   onProviderAdded?: (kind: 'api' | 'web') => void;
@@ -52,6 +55,8 @@ export function SettingsPanel({
   modelPresets,
   webPresets,
   initialFocus,
+  initialUpdateResult = null,
+  onUpdateChecked,
   onConsumeFocus,
   onSaveConfig,
   onProviderAdded,
@@ -75,7 +80,14 @@ export function SettingsPanel({
   const [webFeedback, setWebFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const [appVersion, setAppVersion] = useState('');
   const [checkingUpdate, setCheckingUpdate] = useState(false);
-  const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
+  const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(initialUpdateResult);
+  const [mirrorDraft, setMirrorDraft] = useState(config.preferences.customUpdateMirror || '');
+
+  useEffect(() => {
+    if (initialUpdateResult && !updateResult) {
+      setUpdateResult(initialUpdateResult);
+    }
+  }, [initialUpdateResult, updateResult]);
 
   useEffect(() => {
     void window.workbenchAPI
@@ -84,13 +96,18 @@ export function SettingsPanel({
       .catch(() => {});
   }, []);
 
-  const handleCheckUpdate = async () => {
+  const handleCheckUpdate = async (overrideMode?: UpdateNetworkMode) => {
     setCheckingUpdate(true);
     try {
-      const res = await window.workbenchAPI.checkForUpdates();
+      const mode = overrideMode || config.preferences.updateNetworkMode || 'auto';
+      const res = await window.workbenchAPI.checkForUpdates({
+        mode,
+        customMirror: mirrorDraft.trim(),
+      });
       setUpdateResult(res);
+      onUpdateChecked?.(res);
       if (res.ok && res.hasUpdate && res.latestVersion) {
-        onNotify?.(`发现新版本 v${res.latestVersion}`);
+        onNotify?.(`发现新版本 v${res.latestVersion}${res.networkSummary ? `（${res.networkSummary}）` : ''}`);
       } else if (res.ok) {
         onNotify?.(`当前已是最新版本 v${res.currentVersion}`);
       }
@@ -1023,15 +1040,93 @@ export function SettingsPanel({
           </span>
         </div>
 
+        <div className="check-row">
+          <span>更新网络模式</span>
+          <div className="safety-toggle">
+            {([
+              { value: 'auto', label: '智能自动' },
+              { value: 'mirror', label: '国内公益加速' },
+              { value: 'direct', label: '仅直连' },
+            ] as Array<{ value: UpdateNetworkMode; label: string }>).map((opt) => (
+              <button
+                key={opt.value}
+                type="button"
+                className={`safety-opt ${(config.preferences.updateNetworkMode || 'auto') === opt.value ? 'active' : ''}`}
+                onClick={() => {
+                  void onSaveConfig({
+                    ...config,
+                    preferences: { ...config.preferences, updateNetworkMode: opt.value },
+                  });
+                }}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="settings-subhint">
+          「智能自动」会先感知系统代理并快速探测 GitHub 直连；若国内网络直连较慢或超时，自动测速切换至可用的国内公益加速镜像（仅用于公开安装包，不携带任何账号或令牌）。
+        </div>
+
+        {(config.preferences.updateNetworkMode || 'auto') !== 'direct' && (
+          <label className="field-label">
+            <span>自定义加速镜像前缀（可选，留空则自动优选内置公益节点）</span>
+            <div style={{ display: 'flex', gap: '5px' }}>
+              <input
+                type="text"
+                className="text-input"
+                placeholder="例如：https://gh-proxy.org/"
+                value={mirrorDraft}
+                onChange={(e) => setMirrorDraft(e.target.value)}
+              />
+              <button
+                type="button"
+                className="mini-btn"
+                style={{ height: '31px', whiteSpace: 'nowrap' }}
+                onClick={() => {
+                  void onSaveConfig({
+                    ...config,
+                    preferences: { ...config.preferences, customUpdateMirror: mirrorDraft.trim() },
+                  });
+                  onNotify?.('已保存自定义更新镜像设置');
+                }}
+              >
+                保存
+              </button>
+            </div>
+          </label>
+        )}
+
+        <label className="check-row">
+          <span>启动时自动静默检查新版本</span>
+          <input
+            type="checkbox"
+            checked={config.preferences.autoCheckUpdate !== false}
+            onChange={(e) =>
+              void onSaveConfig({
+                ...config,
+                preferences: { ...config.preferences, autoCheckUpdate: e.target.checked },
+              })
+            }
+          />
+        </label>
+
         {updateResult && (
           <div className={`update-banner ${!updateResult.ok ? 'error' : ''}`}>
-            <span>
-              {!updateResult.ok
-                ? updateResult.error || '检查更新失败'
-                : updateResult.hasUpdate && updateResult.latestVersion
-                  ? `发现新版本 v${updateResult.latestVersion}（当前 v${updateResult.currentVersion}）`
-                  : `当前已是最新版本 v${updateResult.currentVersion}`}
-            </span>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '2px', flex: 1, minWidth: '180px' }}>
+              <span style={{ fontWeight: 600 }}>
+                {!updateResult.ok
+                  ? updateResult.error || '检查更新失败'
+                  : updateResult.hasUpdate && updateResult.latestVersion
+                    ? `发现新版本 v${updateResult.latestVersion}（当前 v${updateResult.currentVersion}）`
+                    : `当前已是最新版本 v${updateResult.currentVersion}`}
+              </span>
+              {updateResult.networkSummary && (
+                <span className="update-meta-line">网络线路：{updateResult.networkSummary}</span>
+              )}
+            </div>
+
             {updateResult.ok && updateResult.hasUpdate && (updateResult.downloadUrl || updateResult.releaseUrl) && (
               <button
                 type="button"
@@ -1043,8 +1138,28 @@ export function SettingsPanel({
                 }
               >
                 <Download size={12} />
-                <span>下载新版安装包</span>
+                <span>
+                  {updateResult.usedMirror ? `通过${updateResult.usedMirror}下载` : '下载新版安装包'}
+                </span>
               </button>
+            )}
+
+            {updateResult.ok && updateResult.hasUpdate && updateResult.downloadCandidates && updateResult.downloadCandidates.length > 1 && (
+              <div className="update-mirrors-row">
+                <span className="update-meta-line">备用线路：</span>
+                {updateResult.downloadCandidates.map((opt) => (
+                  <button
+                    key={opt.url}
+                    type="button"
+                    className="update-mirror-pill"
+                    onClick={() => void window.workbenchAPI.openExternalUrl(opt.url)}
+                    title={`使用 ${opt.label} 下载安装包`}
+                  >
+                    {opt.label}
+                    {opt.latencyMs > 0 ? ` (${(opt.latencyMs / 1000).toFixed(1)}s)` : ''}
+                  </button>
+                ))}
+              </div>
             )}
           </div>
         )}
