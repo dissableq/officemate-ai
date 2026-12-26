@@ -1,9 +1,9 @@
 {
   "version": "0.3.0",
   "tag": "v0.3.0",
-  "publishedAt": "2026-12-26T00:00:00Z",
+  "publishedAt": "2026-12-26T10:03:41.921Z",
   "fileName": "OfficeMate-AI-Setup-0.3.0.exe",
-  "fileSize": 0,
-  "sha256": "",
-  "releaseNotes": "v0.3.0 全面升级：修复 Word 撤销/选区替换/插表撤销、Excel 透视表撞名与跨表匹配性能；重塑窄栏标题栏、多会话聊天、网页 AI 懒加载与分栏设置页；新增应用内下载校验安装与远程热更新配置。"
+  "fileSize": 104979800,
+  "sha256": "353510ccbdd03d492259754cf1bd28ca947b471025a84a24cc2f4919fa50d20f",
+  "releaseNotes": "- feat: v0.3.0 architecture refactor, UX overhaul, in-app updater, hot registry, and Office bridge fixes [minor]"
 }
