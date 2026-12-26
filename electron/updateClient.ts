@@ -1,58 +1,30 @@
 import { net, session } from 'electron';
-import type { UpdateCheckResult, UpdateMirrorOption, UpdateNetworkMode } from '../src/types';
+import type {
+  RegistryMirrorEntry,
+  UpdateCheckResult,
+  UpdateMirrorOption,
+  UpdateNetworkMode,
+} from '../src/types';
+import { getActiveRegistry } from './registryClient';
+import {
+  isNewerVersion,
+  normalizeMirrorPrefix,
+  parseLatestManifest,
+  parseSha256Sums,
+  type LatestManifest,
+} from './updateUtils';
 
 const REPO_SLUG = 'dissableq/officemate-ai';
 const GITHUB_API_LATEST = `https://api.github.com/repos/${REPO_SLUG}/releases/latest`;
-const RAW_PACKAGE_URL = `https://raw.githubusercontent.com/${REPO_SLUG}/main/package.json`;
+const LATEST_MANIFEST_PATH = 'config/latest.json';
+const RAW_PACKAGE_PATH = 'package.json';
+const RAW_BASE = `https://raw.githubusercontent.com/${REPO_SLUG}/main/`;
 const RELEASE_PAGE_BASE = `https://github.com/${REPO_SLUG}/releases/tag/`;
 const RELEASE_DL_BASE = `https://github.com/${REPO_SLUG}/releases/download/`;
 
 const MIN_INSTALLER_BYTES = 10_000_000;
 
-interface MirrorEntry {
-  label: string;
-  prefix: string;
-}
-
-const RELEASE_MIRRORS: MirrorEntry[] = [
-  { label: 'gh-proxy.org 公益加速', prefix: 'https://gh-proxy.org/' },
-  { label: 'EdgeOne 公益加速', prefix: 'https://edgeone.gh-proxy.com/' },
-  { label: 'gh-proxy 双栈节点', prefix: 'https://v6.gh-proxy.com/' },
-  { label: 'Geekertao 公益加速', prefix: 'https://ghfile.geekertao.top/' },
-  { label: 'gh-proxy.com 公益加速', prefix: 'https://gh-proxy.com/' },
-  { label: 'HK 公益加速', prefix: 'https://hk.gh-proxy.com/' },
-  { label: 'Wget.la 公益加速', prefix: 'https://wget.la/' },
-  { label: 'GHProxy VIP 公益', prefix: 'https://ghproxy.vip/' },
-];
-
-const METADATA_MIRRORS: Array<{ label: string; url: string }> = [
-  { label: 'jsDelivr Fastly', url: `https://fastly.jsdelivr.net/gh/${REPO_SLUG}@main/package.json` },
-  { label: 'jsDelivr Gcore', url: `https://gcore.jsdelivr.net/gh/${REPO_SLUG}@main/package.json` },
-  { label: 'gh-proxy.org', url: `https://gh-proxy.org/${RAW_PACKAGE_URL}` },
-  { label: 'edgeone.gh-proxy.com', url: `https://edgeone.gh-proxy.com/${RAW_PACKAGE_URL}` },
-  { label: 'v6.gh-proxy.com', url: `https://v6.gh-proxy.com/${RAW_PACKAGE_URL}` },
-  { label: 'ghfile.geekertao.top', url: `https://ghfile.geekertao.top/${RAW_PACKAGE_URL}` },
-  { label: 'gh-proxy.com', url: `https://gh-proxy.com/${RAW_PACKAGE_URL}` },
-];
-
-export function isNewerVersion(latest: string, current: string): boolean {
-  const parse = (v: string): [number, number, number] => {
-    const parts = v.replace(/^v/i, '').trim().split('.').map((n) => Number.parseInt(n, 10) || 0);
-    return [parts[0] || 0, parts[1] || 0, parts[2] || 0];
-  };
-  const a = parse(latest);
-  const b = parse(current);
-  for (let i = 0; i < 3; i++) {
-    if (a[i] !== b[i]) return a[i] > b[i];
-  }
-  return false;
-}
-
-export function normalizeMirrorPrefix(raw?: string): string {
-  const trimmed = (raw || '').trim();
-  if (!trimmed || !/^https?:\/\//i.test(trimmed)) return '';
-  return trimmed.endsWith('/') ? trimmed : `${trimmed}/`;
-}
+export { isNewerVersion, normalizeMirrorPrefix, parseLatestManifest, parseSha256Sums, type LatestManifest };
 
 async function fetchWithTimeout(
   url: string,
@@ -89,6 +61,9 @@ async function fetchDirectLatest(
   latestVersion: string;
   releaseUrl: string;
   directExeUrl: string;
+  fileName: string;
+  fileSize?: number;
+  sha256?: string;
   releaseNotes?: string;
   latencyMs: number;
 }> {
@@ -111,47 +86,123 @@ async function fetchDirectLatest(
     tag_name?: string;
     html_url?: string;
     body?: string;
-    assets?: Array<{ name?: string; browser_download_url?: string }>;
+    assets?: Array<{ name?: string; size?: number; browser_download_url?: string }>;
   };
   const tag = (data.tag_name || '').trim();
   const latestVersion = tag.replace(/^v/i, '');
   if (!/^\d+\.\d+\.\d+$/.test(latestVersion)) {
     throw new Error('GitHub API 返回的版本号格式无效');
   }
-  const exeAsset = (data.assets || []).find(
-    (a) => typeof a.name === 'string' && a.name.toLowerCase().endsWith('.exe')
-  );
-  const defaultExeUrl = `${RELEASE_DL_BASE}v${latestVersion}/OfficeMate-AI-Setup-${latestVersion}.exe`;
+  const assets = data.assets || [];
+  const exeAsset = assets.find((a) => typeof a.name === 'string' && a.name.toLowerCase().endsWith('.exe'));
+  const fileName = exeAsset?.name || `OfficeMate-AI-Setup-${latestVersion}.exe`;
+  const directExeUrl = exeAsset?.browser_download_url || `${RELEASE_DL_BASE}v${latestVersion}/${fileName}`;
+  let sha256: string | undefined;
+  let releaseNotes = typeof data.body === 'string' ? data.body.slice(0, 1200) : undefined;
+  let fileSize = typeof exeAsset?.size === 'number' && exeAsset.size > 0 ? exeAsset.size : undefined;
+
+  const latestJsonAsset = assets.find((a) => a.name?.toLowerCase() === 'latest.json');
+  if (latestJsonAsset?.browser_download_url) {
+    try {
+      const mResp = await fetchWithTimeout(latestJsonAsset.browser_download_url, { method: 'GET' }, 3500);
+      if (mResp.ok) {
+        const parsed = parseLatestManifest(await mResp.json());
+        if (parsed) {
+          sha256 = parsed.sha256 || sha256;
+          fileSize = parsed.fileSize || fileSize;
+          if (parsed.releaseNotes) releaseNotes = parsed.releaseNotes;
+        }
+      }
+    } catch {
+      // ignore optional manifest fetch failure
+    }
+  }
+
+  if (!sha256) {
+    const sumAsset = assets.find((a) => a.name?.toLowerCase() === 'sha256sums.txt');
+    if (sumAsset?.browser_download_url) {
+      try {
+        const sResp = await fetchWithTimeout(sumAsset.browser_download_url, { method: 'GET' }, 3000);
+        if (sResp.ok) {
+          sha256 = parseSha256Sums(await sResp.text(), fileName);
+        }
+      } catch {
+        // ignore optional checksum fetch failure
+      }
+    }
+  }
+
   return {
     latestVersion,
     releaseUrl: data.html_url || `${RELEASE_PAGE_BASE}v${latestVersion}`,
-    directExeUrl: exeAsset?.browser_download_url || defaultExeUrl,
-    releaseNotes: typeof data.body === 'string' ? data.body.slice(0, 600) : undefined,
+    directExeUrl,
+    fileName,
+    fileSize,
+    sha256,
+    releaseNotes,
     latencyMs: Date.now() - started,
   };
+}
+
+function buildMetadataCandidates(relPath: string, customPrefix: string): Array<{ label: string; url: string }> {
+  const reg = getActiveRegistry();
+  const base = reg.metadataMirrors.map((m) => ({
+    label: m.label,
+    url: m.urlTemplate.replace('{path}', relPath),
+  }));
+  if (customPrefix) {
+    return [{ label: '自定义镜像', url: `${customPrefix}${RAW_BASE}${relPath}` }, ...base];
+  }
+  return base;
 }
 
 async function fetchMetadataFromMirrors(
   currentVersion: string,
   customPrefix: string
-): Promise<{ latestVersion: string; mirrorLabel: string; latencyMs: number }> {
-  const candidates = customPrefix
-    ? [{ label: '自定义镜像', url: `${customPrefix}${RAW_PACKAGE_URL}` }, ...METADATA_MIRRORS]
-    : METADATA_MIRRORS;
-
-  const tasks = candidates.map(async (item) => {
+): Promise<{
+  latestVersion: string;
+  fileName: string;
+  fileSize?: number;
+  sha256?: string;
+  releaseNotes?: string;
+  mirrorLabel: string;
+  latencyMs: number;
+}> {
+  const manifestTasks = buildMetadataCandidates(LATEST_MANIFEST_PATH, customPrefix).map(async (item) => {
     const started = Date.now();
     const resp = await fetchWithTimeout(
       item.url,
-      {
-        method: 'GET',
-        headers: { 'User-Agent': `OfficeMate-AI/${currentVersion}` },
-      },
-      6000
+      { method: 'GET', headers: { 'User-Agent': `OfficeMate-AI/${currentVersion}` } },
+      5500
     );
-    if (!resp.ok) {
-      throw new Error(`${item.label} HTTP ${resp.status}`);
-    }
+    if (!resp.ok) throw new Error(`${item.label} HTTP ${resp.status}`);
+    const parsed = parseLatestManifest(await resp.json());
+    if (!parsed) throw new Error(`${item.label} latest.json 校验失败`);
+    return {
+      latestVersion: parsed.version,
+      fileName: parsed.fileName,
+      fileSize: parsed.fileSize,
+      sha256: parsed.sha256,
+      releaseNotes: parsed.releaseNotes,
+      mirrorLabel: item.label,
+      latencyMs: Date.now() - started,
+    };
+  });
+
+  try {
+    return await Promise.any(manifestTasks);
+  } catch {
+    // Graceful fallback to legacy package.json check
+  }
+
+  const pkgTasks = buildMetadataCandidates(RAW_PACKAGE_PATH, customPrefix).map(async (item) => {
+    const started = Date.now();
+    const resp = await fetchWithTimeout(
+      item.url,
+      { method: 'GET', headers: { 'User-Agent': `OfficeMate-AI/${currentVersion}` } },
+      5500
+    );
+    if (!resp.ok) throw new Error(`${item.label} HTTP ${resp.status}`);
     const json = (await resp.json()) as { name?: string; version?: string };
     const ver = (json?.version || '').trim();
     if (json?.name !== 'officemate-ai' || !/^\d+\.\d+\.\d+$/.test(ver)) {
@@ -159,13 +210,14 @@ async function fetchMetadataFromMirrors(
     }
     return {
       latestVersion: ver,
+      fileName: `OfficeMate-AI-Setup-${ver}.exe`,
       mirrorLabel: item.label,
       latencyMs: Date.now() - started,
     };
   });
 
   try {
-    return await Promise.any(tasks);
+    return await Promise.any(pkgTasks);
   } catch {
     throw new Error('所有国内公益镜像源均暂时不可达，请检查网络连接或稍后再试。');
   }
@@ -182,10 +234,7 @@ async function probeDownloadUrl(
   try {
     const resp = await fetchWithTimeout(
       url,
-      {
-        method: 'HEAD',
-        headers: { 'User-Agent': `OfficeMate-AI/${currentVersion}` },
-      },
+      { method: 'HEAD', headers: { 'User-Agent': `OfficeMate-AI/${currentVersion}` } },
       timeoutMs
     );
     if (!resp.ok) return null;
@@ -198,12 +247,7 @@ async function probeDownloadUrl(
         return null;
       }
     }
-    return {
-      label,
-      url,
-      latencyMs: Date.now() - started,
-      isDirect,
-    };
+    return { label, url, latencyMs: Date.now() - started, isDirect };
   } catch {
     return null;
   }
@@ -215,9 +259,10 @@ async function rankDownloadCandidates(
   currentVersion: string,
   includeDirect: boolean
 ): Promise<UpdateMirrorOption[]> {
-  const mirrors: MirrorEntry[] = customPrefix
-    ? [{ label: '自定义加速节点', prefix: customPrefix }, ...RELEASE_MIRRORS]
-    : RELEASE_MIRRORS;
+  const baseMirrors: RegistryMirrorEntry[] = getActiveRegistry().releaseMirrors;
+  const mirrors: RegistryMirrorEntry[] = customPrefix
+    ? [{ label: '自定义加速节点', prefix: customPrefix }, ...baseMirrors]
+    : baseMirrors;
 
   const probeTasks: Array<Promise<UpdateMirrorOption | null>> = mirrors.map((m) =>
     probeDownloadUrl(m.label, `${m.prefix}${directExeUrl}`, false, currentVersion, 5000)
@@ -230,14 +275,9 @@ async function rankDownloadCandidates(
   const healthy = results.filter((x): x is UpdateMirrorOption => x !== null);
   healthy.sort((a, b) => a.latencyMs - b.latencyMs);
 
-  const top = healthy.slice(0, 4);
+  const top = healthy.slice(0, 5);
   if (includeDirect && !top.some((item) => item.isDirect)) {
-    top.push({
-      label: 'GitHub 直连',
-      url: directExeUrl,
-      latencyMs: 0,
-      isDirect: true,
-    });
+    top.push({ label: 'GitHub 直连', url: directExeUrl, latencyMs: 0, isDirect: true });
   }
   return top;
 }
@@ -250,7 +290,6 @@ export async function checkUpdatesSmart(
   const customPrefix = normalizeMirrorPrefix(customMirrorRaw);
   const hasSystemProxy = await detectSystemProxy();
 
-  // Mode 1: Strict GitHub Direct only
   if (mode === 'direct') {
     try {
       const direct = await fetchDirectLatest(currentVersion, 10000);
@@ -262,6 +301,9 @@ export async function checkUpdatesSmart(
         hasUpdate,
         releaseUrl: direct.releaseUrl,
         downloadUrl: direct.directExeUrl,
+        fileName: direct.fileName,
+        fileSize: direct.fileSize,
+        sha256: direct.sha256,
         releaseNotes: direct.releaseNotes,
         networkEnv: hasSystemProxy ? 'system_proxy' : 'direct',
         latencyMs: direct.latencyMs,
@@ -282,17 +324,17 @@ export async function checkUpdatesSmart(
     }
   }
 
-  // Mode 2: Force domestic public-welfare mirrors
   if (mode === 'mirror') {
     try {
       const meta = await fetchMetadataFromMirrors(currentVersion, customPrefix);
       const hasUpdate = isNewerVersion(meta.latestVersion, currentVersion);
-      const directExeUrl = `${RELEASE_DL_BASE}v${meta.latestVersion}/OfficeMate-AI-Setup-${meta.latestVersion}.exe`;
+      const directExeUrl = `${RELEASE_DL_BASE}v${meta.latestVersion}/${meta.fileName}`;
       const candidates = hasUpdate
         ? await rankDownloadCandidates(directExeUrl, customPrefix, currentVersion, true)
         : [];
       const best = candidates.find((c) => !c.isDirect) || candidates[0];
-      const fallbackUrl = customPrefix ? `${customPrefix}${directExeUrl}` : `${RELEASE_MIRRORS[0].prefix}${directExeUrl}`;
+      const firstMirror = getActiveRegistry().releaseMirrors[0]?.prefix || 'https://gh-proxy.org/';
+      const fallbackUrl = customPrefix ? `${customPrefix}${directExeUrl}` : `${firstMirror}${directExeUrl}`;
       return {
         ok: true,
         currentVersion,
@@ -300,6 +342,10 @@ export async function checkUpdatesSmart(
         hasUpdate,
         releaseUrl: `${RELEASE_PAGE_BASE}v${meta.latestVersion}`,
         downloadUrl: best?.url || fallbackUrl,
+        fileName: meta.fileName,
+        fileSize: meta.fileSize,
+        sha256: meta.sha256,
+        releaseNotes: meta.releaseNotes,
         networkEnv: 'china_mirror',
         usedMirror: best?.label || meta.mirrorLabel,
         latencyMs: best?.latencyMs || meta.latencyMs,
@@ -317,13 +363,12 @@ export async function checkUpdatesSmart(
     }
   }
 
-  // Mode 3: Smart Auto-Detect (fast direct probe -> automatic mirror fallback & fastest download ranking)
+  // Smart Auto-Detect
   try {
     const direct = await fetchDirectLatest(currentVersion, 3500);
     const hasUpdate = isNewerVersion(direct.latestVersion, currentVersion);
     const envKind: 'system_proxy' | 'direct' = hasSystemProxy ? 'system_proxy' : 'direct';
     const envLabel = hasSystemProxy ? '系统代理直连' : 'GitHub 直连';
-
     let downloadUrl = direct.directExeUrl;
     let usedMirror = envLabel;
     let usedLatency = direct.latencyMs;
@@ -332,10 +377,9 @@ export async function checkUpdatesSmart(
     if (hasUpdate) {
       downloadCandidates = await rankDownloadCandidates(direct.directExeUrl, customPrefix, currentVersion, true);
       if (downloadCandidates.length > 0) {
-        const best = downloadCandidates[0];
-        downloadUrl = best.url;
-        usedMirror = best.label;
-        usedLatency = best.latencyMs || direct.latencyMs;
+        downloadUrl = downloadCandidates[0].url;
+        usedMirror = downloadCandidates[0].label;
+        usedLatency = downloadCandidates[0].latencyMs || direct.latencyMs;
       }
     }
 
@@ -351,6 +395,9 @@ export async function checkUpdatesSmart(
       hasUpdate,
       releaseUrl: direct.releaseUrl,
       downloadUrl,
+      fileName: direct.fileName,
+      fileSize: direct.fileSize,
+      sha256: direct.sha256,
       releaseNotes: direct.releaseNotes,
       networkEnv: hasUpdate && downloadCandidates[0] && !downloadCandidates[0].isDirect ? 'china_mirror' : envKind,
       usedMirror,
@@ -359,16 +406,16 @@ export async function checkUpdatesSmart(
       downloadCandidates,
     };
   } catch {
-    // Direct check failed/slow -> automatically fall back to domestic public-welfare mirrors
     try {
       const meta = await fetchMetadataFromMirrors(currentVersion, customPrefix);
       const hasUpdate = isNewerVersion(meta.latestVersion, currentVersion);
-      const directExeUrl = `${RELEASE_DL_BASE}v${meta.latestVersion}/OfficeMate-AI-Setup-${meta.latestVersion}.exe`;
+      const directExeUrl = `${RELEASE_DL_BASE}v${meta.latestVersion}/${meta.fileName}`;
       const candidates = hasUpdate
         ? await rankDownloadCandidates(directExeUrl, customPrefix, currentVersion, true)
         : [];
       const best = candidates[0];
-      const fallbackUrl = customPrefix ? `${customPrefix}${directExeUrl}` : `${RELEASE_MIRRORS[0].prefix}${directExeUrl}`;
+      const firstMirror = getActiveRegistry().releaseMirrors[0]?.prefix || 'https://gh-proxy.org/';
+      const fallbackUrl = customPrefix ? `${customPrefix}${directExeUrl}` : `${firstMirror}${directExeUrl}`;
       return {
         ok: true,
         currentVersion,
@@ -376,6 +423,10 @@ export async function checkUpdatesSmart(
         hasUpdate,
         releaseUrl: `${RELEASE_PAGE_BASE}v${meta.latestVersion}`,
         downloadUrl: best?.url || fallbackUrl,
+        fileName: meta.fileName,
+        fileSize: meta.fileSize,
+        sha256: meta.sha256,
+        releaseNotes: meta.releaseNotes,
         networkEnv: 'china_mirror',
         usedMirror: best?.label || meta.mirrorLabel,
         latencyMs: best?.latencyMs || meta.latencyMs,

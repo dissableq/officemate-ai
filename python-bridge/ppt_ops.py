@@ -1,23 +1,32 @@
 from __future__ import annotations
 
+import time
 from typing import Any, Optional
-import pywintypes
-import win32com.client
 
-from com_attach import attach_ppt_by_hwnd
-from excel_ops import OfficeBridgeError, hex_to_bgr_int, wrap_com_error
+try:
+    import win32com.client  # type: ignore
+except ImportError:  # pragma: no cover - non-Windows offline tests
+    win32com = None  # type: ignore
+
+try:
+    from com_attach import attach_ppt_by_hwnd
+except ImportError:  # pragma: no cover - non-Windows offline tests
+    def attach_ppt_by_hwnd(_hwnd: Optional[int] = None) -> Any:
+        return None
+
+from com_utils import OfficeBridgeError, hex_to_bgr_int, wrap_com_error
 
 
-PP_LAYOUT_TEXT = 2  # ppLayoutText (Title and Content)
-PP_LAYOUT_TITLE = 1  # ppLayoutTitle
-PP_LAYOUT_BLANK = 12  # ppLayoutBlank
+PP_LAYOUT_TEXT = 2
+PP_LAYOUT_TITLE = 1
+PP_LAYOUT_BLANK = 12
 MSO_TEXT_ORIENTATION_HORIZONTAL = 1
 
 PP_ALIGN_MAP = {
-    "left": 1,     # ppAlignLeft
-    "center": 2,   # ppAlignCenter
-    "right": 3,    # ppAlignRight
-    "justify": 4,  # ppAlignJustify
+    "left": 1,
+    "center": 2,
+    "right": 3,
+    "justify": 4,
 }
 
 PPT_THEME_PRESETS: dict[str, dict[str, Any]] = {
@@ -68,6 +77,13 @@ PPT_THEME_PRESETS: dict[str, dict[str, Any]] = {
 }
 
 _preferred_ppt_hwnd: Optional[int] = None
+_ppt_outline_cache: dict[str, Any] = {"sig": None, "ts": 0.0, "outline": []}
+PPT_CACHE_TTL_SEC = 4.0
+
+
+def invalidate_ppt_cache() -> None:
+    _ppt_outline_cache["sig"] = None
+    _ppt_outline_cache["ts"] = 0.0
 
 
 def set_preferred_ppt_hwnd(hwnd: Optional[int]) -> None:
@@ -79,7 +95,7 @@ def get_ppt_app(allow_create: bool = False) -> Any:
     app = attach_ppt_by_hwnd(_preferred_ppt_hwnd)
     if app is not None:
         return app
-    if allow_create:
+    if allow_create and win32com is not None:
         app = win32com.client.DispatchEx("PowerPoint.Application")
         app.Visible = 1
         return app
@@ -98,8 +114,7 @@ def _get_active_presentation(ppt: Any) -> Any:
 def _get_active_slide(ppt: Any) -> tuple[Any, Any]:
     pres = _get_active_presentation(ppt)
     try:
-        win = ppt.ActiveWindow
-        slide = win.View.Slide
+        slide = ppt.ActiveWindow.View.Slide
     except Exception:
         if int(pres.Slides.Count) > 0:
             slide = pres.Slides(1)
@@ -153,7 +168,14 @@ def _set_notes_text(slide: Any, text: str) -> None:
             return
 
 
-def _apply_font_to_text_range(tr: Any, font_name: Any = None, font_size: Any = None, font_color: Any = None, bold: Any = None, italic: Any = None) -> None:
+def _apply_font_to_text_range(
+    tr: Any,
+    font_name: Any = None,
+    font_size: Any = None,
+    font_color: Any = None,
+    bold: Any = None,
+    italic: Any = None,
+) -> None:
     if font_name:
         fname = str(font_name)
         tr.Font.Name = fname
@@ -226,16 +248,13 @@ def _format_single_slide(slide: Any, params: dict[str, Any]) -> None:
             continue
 
 
-def get_ppt_context(app: Any = None) -> dict[str, Any]:
+def get_ppt_context(app: Any = None, force_full: bool = False) -> dict[str, Any]:
     try:
         ppt = app or get_ppt_app(allow_create=False)
         if int(ppt.Presentations.Count) == 0:
-            return {
-                "app": "ppt",
-                "connected": False,
-                "reason": "PowerPoint 已打开但当前没有演示文稿。",
-            }
+            return {"app": "ppt", "connected": False, "reason": "PowerPoint 已打开但当前没有演示文稿。"}
         pres = _get_active_presentation(ppt)
+        pres_name = str(pres.Name)
         slide_count = int(pres.Slides.Count)
         try:
             slide_width = float(pres.PageSetup.SlideWidth)
@@ -247,7 +266,7 @@ def get_ppt_context(app: Any = None) -> dict[str, Any]:
             return {
                 "app": "ppt",
                 "connected": True,
-                "presentationName": str(pres.Name),
+                "presentationName": pres_name,
                 "slideCount": 0,
                 "currentSlideIndex": 0,
                 "slideWidth": slide_width,
@@ -259,6 +278,7 @@ def get_ppt_context(app: Any = None) -> dict[str, Any]:
             }
 
         _, slide = _get_active_slide(ppt)
+        cur_slide_idx = int(slide.SlideIndex)
         shapes_info: list[dict[str, Any]] = []
         slide_title = ""
         for idx in range(1, int(slide.Shapes.Count) + 1):
@@ -268,11 +288,7 @@ def get_ppt_context(app: Any = None) -> dict[str, Any]:
                 name = str(shp.Name)
                 if not slide_title and ("Title" in name or "标题" in name or idx == 1):
                     slide_title = txt.strip()
-                item: dict[str, Any] = {
-                    "index": idx,
-                    "name": name,
-                    "text": txt,
-                }
+                item: dict[str, Any] = {"index": idx, "name": name, "text": txt}
                 try:
                     item["left"] = round(float(shp.Left), 1)
                     item["top"] = round(float(shp.Top), 1)
@@ -287,34 +303,41 @@ def get_ppt_context(app: Any = None) -> dict[str, Any]:
                     pass
                 shapes_info.append(item)
 
-        # Full presentation outline (up to 40 slides) so AI can see & manage the entire deck
-        slides_outline: list[dict[str, Any]] = []
-        for s_idx in range(1, min(slide_count, 40) + 1):
-            try:
-                s_obj = pres.Slides(s_idx)
-                s_title = ""
-                snippets: list[str] = []
-                s_shapes = int(s_obj.Shapes.Count)
-                for sh_idx in range(1, s_shapes + 1):
-                    sh = s_obj.Shapes(sh_idx)
-                    if getattr(sh, "HasTextFrame", 0):
-                        t = str(sh.TextFrame.TextRange.Text or "").replace("\r", " ").strip()
-                        if not t:
-                            continue
-                        if not s_title and _is_title_shape(s_obj, sh, sh_idx):
-                            s_title = t[:80]
-                        else:
-                            snippets.append(t[:100])
-                slides_outline.append(
-                    {
+        cache_sig = (pres_name, slide_count, cur_slide_idx)
+        now = time.monotonic()
+        if (
+            not force_full
+            and _ppt_outline_cache["sig"] == cache_sig
+            and (now - float(_ppt_outline_cache["ts"])) < PPT_CACHE_TTL_SEC
+        ):
+            slides_outline = list(_ppt_outline_cache["outline"])
+        else:
+            slides_outline = []
+            for s_idx in range(1, min(slide_count, 40) + 1):
+                try:
+                    s_obj = pres.Slides(s_idx)
+                    s_title = ""
+                    snippets: list[str] = []
+                    s_shapes = int(s_obj.Shapes.Count)
+                    for sh_idx in range(1, s_shapes + 1):
+                        sh = s_obj.Shapes(sh_idx)
+                        if getattr(sh, "HasTextFrame", 0):
+                            t = str(sh.TextFrame.TextRange.Text or "").replace("\r", " ").strip()
+                            if not t:
+                                continue
+                            if not s_title and _is_title_shape(s_obj, sh, sh_idx):
+                                s_title = t[:80]
+                            else:
+                                snippets.append(t[:100])
+                    slides_outline.append({
                         "index": s_idx,
                         "title": s_title or f"第 {s_idx} 页",
                         "summary": " | ".join(snippets)[:180],
                         "shapeCount": s_shapes,
-                    }
-                )
-            except Exception:
-                continue
+                    })
+                except Exception:
+                    continue
+            _ppt_outline_cache.update({"sig": cache_sig, "ts": now, "outline": slides_outline})
 
         selected_text = ""
         selected_shape_index: Optional[int] = None
@@ -322,14 +345,14 @@ def get_ppt_context(app: Any = None) -> dict[str, Any]:
         try:
             sel = ppt.ActiveWindow.Selection
             sel_type = int(sel.Type)
-            if sel_type == 3:  # ppSelectionText
+            if sel_type == 3:
                 selected_text = str(sel.TextRange.Text or "").replace("\r", "\n")
                 try:
                     if int(sel.ShapeRange.Count) >= 1:
                         selected_shape_name = str(sel.ShapeRange(1).Name)
                 except Exception:
                     pass
-            elif sel_type == 2 and int(sel.ShapeRange.Count) >= 1:  # ppSelectionShapes
+            elif sel_type == 2 and int(sel.ShapeRange.Count) >= 1:
                 texts: list[str] = []
                 selected_shape_name = str(sel.ShapeRange(1).Name)
                 for s_i in range(1, int(sel.ShapeRange.Count) + 1):
@@ -351,9 +374,9 @@ def get_ppt_context(app: Any = None) -> dict[str, Any]:
         return {
             "app": "ppt",
             "connected": True,
-            "presentationName": str(pres.Name),
+            "presentationName": pres_name,
             "slideCount": slide_count,
-            "currentSlideIndex": int(slide.SlideIndex),
+            "currentSlideIndex": cur_slide_idx,
             "slideTitle": slide_title,
             "slideWidth": slide_width,
             "slideHeight": slide_height,
@@ -374,16 +397,15 @@ def restore_ppt_snapshot(snap: dict[str, Any]) -> str:
     if str(pres.Name) != snap.get("presentationName"):
         raise OfficeBridgeError(f"当前演示文稿不是「{snap.get('presentationName')}」，无法撤销。")
 
+    invalidate_ppt_cache()
     kind = snap.get("kind")
     if kind == "ppt_shape_text":
         slide = pres.Slides.FindBySlideID(int(snap["slideId"]))
-        shp = slide.Shapes(int(snap["shapeIndex"]))
-        shp.TextFrame.TextRange.Text = str(snap["oldText"])
+        slide.Shapes(int(snap["shapeIndex"])).TextFrame.TextRange.Text = str(snap["oldText"])
         return "已恢复幻灯片文本框原文"
 
     if kind == "ppt_delete_slide":
-        slide = pres.Slides.FindBySlideID(int(snap["slideId"]))
-        slide.Delete()
+        pres.Slides.FindBySlideID(int(snap["slideId"])).Delete()
         return "已删除新建幻灯片"
 
     if kind == "ppt_delete_shape":
@@ -396,13 +418,11 @@ def restore_ppt_snapshot(snap: dict[str, Any]) -> str:
         return f"已删除新增元素 {shape_name}"
 
     if kind == "ppt_reorder_slide":
-        slide = pres.Slides.FindBySlideID(int(snap["slideId"]))
-        slide.MoveTo(int(snap["oldIndex"]))
+        pres.Slides.FindBySlideID(int(snap["slideId"])).MoveTo(int(snap["oldIndex"]))
         return f"已将幻灯片移回第 {snap['oldIndex']} 页"
 
     if kind == "ppt_notes":
-        slide = pres.Slides.FindBySlideID(int(snap["slideId"]))
-        _set_notes_text(slide, str(snap["oldNotes"]))
+        _set_notes_text(pres.Slides.FindBySlideID(int(snap["slideId"])), str(snap["oldNotes"]))
         return "已恢复演讲者备注"
 
     if kind == "ppt_multi_text":
@@ -421,392 +441,11 @@ def restore_ppt_snapshot(snap: dict[str, Any]) -> str:
 
 
 def execute_ppt_action(action_type: str, params: dict[str, Any]) -> tuple[str, list[dict[str, Any]]]:
-    try:
-        ppt = get_ppt_app(allow_create=False)
-        pres, active_slide = _get_active_slide(ppt)
-        slide = _resolve_slide(pres, active_slide, params.get("slideIndex"))
-        snapshots: list[dict[str, Any]] = []
+    import actions  # noqa: F401
+    from action_registry import get_action
 
-        if action_type == "ppt.update_slide_text":
-            new_text = str(params.get("text", ""))
-            target_shape = None
-            target_idx = params.get("shapeIndex")
-
-            if target_shape is None and target_idx is not None:
-                idx = int(target_idx)
-                if 1 <= idx <= int(slide.Shapes.Count):
-                    target_shape = slide.Shapes(idx)
-
-            if target_shape is None and params.get("slideIndex") is None:
-                try:
-                    sel = ppt.ActiveWindow.Selection
-                    if int(sel.Type) in (2, 3) and int(sel.ShapeRange.Count) >= 1:
-                        cand = sel.ShapeRange(1)
-                        if getattr(cand, "HasTextFrame", 0):
-                            target_shape = cand
-                except Exception:
-                    pass
-
-            if target_shape is None:
-                role = str(params.get("target", "body")).lower()
-                text_shapes: list[tuple[int, Any]] = []
-                for idx in range(1, int(slide.Shapes.Count) + 1):
-                    shp = slide.Shapes(idx)
-                    if getattr(shp, "HasTextFrame", 0):
-                        text_shapes.append((idx, shp))
-                if not text_shapes:
-                    raise OfficeBridgeError("目标幻灯片没有可编辑的文本框。")
-                if role == "title":
-                    target_shape = text_shapes[0][1]
-                else:
-                    target_shape = text_shapes[-1][1]
-
-            found_idx = None
-            for idx in range(1, int(slide.Shapes.Count) + 1):
-                if slide.Shapes(idx).Name == target_shape.Name:
-                    found_idx = idx
-                    break
-
-            old_text = str(target_shape.TextFrame.TextRange.Text or "")
-            target_shape.TextFrame.TextRange.Text = new_text
-            if found_idx is not None:
-                snapshots.append(
-                    {
-                        "kind": "ppt_shape_text",
-                        "presentationName": str(pres.Name),
-                        "slideId": int(slide.SlideID),
-                        "shapeIndex": found_idx,
-                        "oldText": old_text,
-                    }
-                )
-            return f"已更新第 {int(slide.SlideIndex)} 页文本框内容", snapshots
-
-        if action_type == "ppt.add_slide":
-            title = str(params.get("title") or "新幻灯片")
-            bullets = params.get("bullets") or []
-            body_text = params.get("body")
-            notes = params.get("notes")
-            layout_key = str(params.get("layout", "text")).lower().strip()
-            layout_id = PP_LAYOUT_TITLE if layout_key == "title" else (PP_LAYOUT_BLANK if layout_key == "blank" else PP_LAYOUT_TEXT)
-
-            insert_pos = int(slide.SlideIndex) + 1 if int(pres.Slides.Count) > 0 else 1
-            if str(params.get("position", "after")).lower() == "end":
-                insert_pos = int(pres.Slides.Count) + 1
-            elif str(params.get("position", "after")).lower() == "start":
-                insert_pos = 1
-
-            new_slide = pres.Slides.Add(insert_pos, layout_id)
-            try:
-                if getattr(new_slide.Shapes, "HasTitle", 0) or int(new_slide.Shapes.Count) >= 1:
-                    new_slide.Shapes.Title.TextFrame.TextRange.Text = title
-            except Exception:
-                pass
-
-            content_str = ""
-            if isinstance(bullets, list) and bullets:
-                content_str = "\r".join(str(b) for b in bullets)
-            elif body_text:
-                content_str = str(body_text).replace("\n", "\r")
-
-            if content_str and int(new_slide.Shapes.Count) >= 2:
-                try:
-                    new_slide.Shapes(2).TextFrame.TextRange.Text = content_str
-                except Exception:
-                    pass
-
-            if notes:
-                _set_notes_text(new_slide, str(notes))
-
-            try:
-                ppt.ActiveWindow.View.GotoSlide(int(new_slide.SlideIndex))
-            except Exception:
-                pass
-
-            snapshots.append(
-                {
-                    "kind": "ppt_delete_slide",
-                    "presentationName": str(pres.Name),
-                    "slideId": int(new_slide.SlideID),
-                }
-            )
-            return f"已新建第 {int(new_slide.SlideIndex)} 页幻灯片「{title}」", snapshots
-
-        if action_type == "ppt.delete_slide":
-            idx = int(slide.SlideIndex)
-            slide.Delete()
-            snapshots.append(
-                {
-                    "kind": "ppt_noop",
-                    "presentationName": str(pres.Name),
-                    "reason": f"已删除第 {idx} 页（可在 PowerPoint 中按 Ctrl+Z 恢复）。",
-                }
-            )
-            return f"已删除第 {idx} 页幻灯片", snapshots
-
-        if action_type == "ppt.duplicate_slide":
-            dup_range = slide.Duplicate()
-            dup_slide = dup_range(1)
-            snapshots.append(
-                {
-                    "kind": "ppt_delete_slide",
-                    "presentationName": str(pres.Name),
-                    "slideId": int(dup_slide.SlideID),
-                }
-            )
-            return f"已复制第 {int(slide.SlideIndex)} 页到第 {int(dup_slide.SlideIndex)} 页", snapshots
-
-        if action_type == "ppt.reorder_slide":
-            from_idx = int(params.get("fromIndex") or slide.SlideIndex)
-            to_idx = int(params.get("toIndex") or 1)
-            total = int(pres.Slides.Count)
-            if from_idx < 1 or from_idx > total or to_idx < 1 or to_idx > total:
-                raise OfficeBridgeError(f"页码超出范围（共 {total} 页）。")
-            src = pres.Slides(from_idx)
-            src.MoveTo(to_idx)
-            snapshots.append(
-                {
-                    "kind": "ppt_reorder_slide",
-                    "presentationName": str(pres.Name),
-                    "slideId": int(src.SlideID),
-                    "oldIndex": from_idx,
-                }
-            )
-            return f"已将第 {from_idx} 页移动到第 {to_idx} 页", snapshots
-
-        if action_type == "ppt.format_slide":
-            scope = str(params.get("scope", "current")).lower().strip()
-            if scope == "all":
-                total = int(pres.Slides.Count)
-                for s_idx in range(1, total + 1):
-                    _format_single_slide(pres.Slides(s_idx), params)
-                label = f"全部 {total} 页幻灯片"
-            else:
-                _format_single_slide(slide, params)
-                label = f"第 {int(slide.SlideIndex)} 页幻灯片"
-            snapshots.append(
-                {
-                    "kind": "ppt_noop",
-                    "presentationName": str(pres.Name),
-                    "reason": "样式排版已生效（如需还原可在 PowerPoint 中按 Ctrl+Z）。",
-                }
-            )
-            return f"已完成{label}排版美化", snapshots
-
-        if action_type == "ppt.auto_typeset":
-            theme_key = str(params.get("theme", "corporate_blue")).lower().strip()
-            cfg = dict(PPT_THEME_PRESETS.get(theme_key, PPT_THEME_PRESETS["corporate_blue"]))
-            for k in (
-                "backgroundColor",
-                "titleFontName",
-                "titleFontSize",
-                "titleFontColor",
-                "titleBold",
-                "bodyFontName",
-                "bodyFontSize",
-                "bodyFontColor",
-                "lineSpacing",
-            ):
-                if params.get(k) is not None:
-                    cfg[k] = params[k]
-            total = int(pres.Slides.Count)
-            for s_idx in range(1, total + 1):
-                _format_single_slide(pres.Slides(s_idx), cfg)
-            snapshots.append(
-                {
-                    "kind": "ppt_noop",
-                    "presentationName": str(pres.Name),
-                    "reason": "全套 PPT 统一排版已完成（如需还原可在 PowerPoint 中按 Ctrl+Z）。",
-                }
-            )
-            return f"已完成全套 {total} 页 PPT 统一排版（主题：{theme_key}）", snapshots
-
-        if action_type == "ppt.add_textbox":
-            text = str(params.get("text") or "")
-            left = float(params.get("left", 60))
-            top = float(params.get("top", 120))
-            width = float(params.get("width", 420))
-            height = float(params.get("height", 140))
-            box = slide.Shapes.AddTextbox(MSO_TEXT_ORIENTATION_HORIZONTAL, left, top, width, height)
-            tr = box.TextFrame.TextRange
-            tr.Text = text.replace("\n", "\r")
-            _apply_font_to_text_range(
-                tr,
-                font_name=params.get("fontName", "微软雅黑"),
-                font_size=params.get("fontSize", 16),
-                font_color=params.get("fontColor"),
-                bold=params.get("bold"),
-            )
-            if params.get("align"):
-                av = PP_ALIGN_MAP.get(str(params["align"]).lower().strip())
-                if av is not None:
-                    tr.ParagraphFormat.Alignment = av
-            if params.get("fillColor"):
-                box.Fill.Solid()
-                box.Fill.ForeColor.RGB = hex_to_bgr_int(str(params["fillColor"]))
-            snapshots.append(
-                {
-                    "kind": "ppt_delete_shape",
-                    "presentationName": str(pres.Name),
-                    "slideId": int(slide.SlideID),
-                    "shapeName": str(box.Name),
-                }
-            )
-            return f"已在第 {int(slide.SlideIndex)} 页添加文本框", snapshots
-
-        if action_type == "ppt.add_table":
-            headers = params.get("headers") or []
-            rows_data = params.get("rows") or []
-            total_rows = (1 if headers else 0) + len(rows_data)
-            if total_rows == 0:
-                raise OfficeBridgeError("ppt.add_table 需要至少提供 headers 或 rows。")
-            total_cols = max(
-                len(headers),
-                max((len(r) if isinstance(r, list) else 1 for r in rows_data), default=0),
-            )
-            if total_cols == 0:
-                raise OfficeBridgeError("表格列数不能为 0。")
-            left = float(params.get("left", 50))
-            top = float(params.get("top", 110))
-            width = float(params.get("width", 820))
-            height = float(params.get("height", min(360, 38 * total_rows)))
-            tbl_shape = slide.Shapes.AddTable(total_rows, total_cols, left, top, width, height)
-            tbl = tbl_shape.Table
-            all_rows: list[list[Any]] = []
-            if headers:
-                all_rows.append(list(headers))
-            for r in rows_data:
-                all_rows.append(list(r) if isinstance(r, list) else [r])
-            font_size = float(params.get("fontSize", 13))
-            header_fill = params.get("headerFillColor", "#1E3A8A")
-            for r_idx, row_vals in enumerate(all_rows, start=1):
-                for c_idx in range(1, total_cols + 1):
-                    val = row_vals[c_idx - 1] if c_idx - 1 < len(row_vals) else ""
-                    cell = tbl.Cell(r_idx, c_idx)
-                    tr = cell.Shape.TextFrame.TextRange
-                    tr.Text = "" if val is None else str(val)
-                    tr.Font.Size = font_size
-                    if headers and r_idx == 1:
-                        tr.Font.Bold = -1
-                        tr.Font.Color.RGB = hex_to_bgr_int("#FFFFFF")
-                        cell.Shape.Fill.Solid()
-                        cell.Shape.Fill.ForeColor.RGB = hex_to_bgr_int(str(header_fill))
-            snapshots.append(
-                {
-                    "kind": "ppt_delete_shape",
-                    "presentationName": str(pres.Name),
-                    "slideId": int(slide.SlideID),
-                    "shapeName": str(tbl_shape.Name),
-                }
-            )
-            return f"已在第 {int(slide.SlideIndex)} 页插入 {total_rows}×{total_cols} 表格", snapshots
-
-        if action_type == "ppt.find_replace":
-            find_text = str(params.get("find") or "")
-            replace_with = str(params.get("replaceWith") or "")
-            if not find_text:
-                raise OfficeBridgeError("ppt.find_replace 需要提供查找词 find。")
-            match_case = bool(params.get("matchCase", False))
-            changed_items: list[dict[str, Any]] = []
-            replaced_count = 0
-            for s_idx in range(1, int(pres.Slides.Count) + 1):
-                sl = pres.Slides(s_idx)
-                for sh_idx in range(1, int(sl.Shapes.Count) + 1):
-                    sh = sl.Shapes(sh_idx)
-                    if not getattr(sh, "HasTextFrame", 0):
-                        continue
-                    old_txt = str(sh.TextFrame.TextRange.Text or "")
-                    if match_case:
-                        if find_text in old_txt:
-                            new_txt = old_txt.replace(find_text, replace_with)
-                            sh.TextFrame.TextRange.Text = new_txt
-                            changed_items.append({"slideId": int(sl.SlideID), "shapeIndex": sh_idx, "oldText": old_txt})
-                            replaced_count += 1
-                    else:
-                        if find_text.lower() in old_txt.lower():
-                            import re as _re
-                            new_txt = _re.sub(_re.escape(find_text), replace_with, old_txt, flags=_re.IGNORECASE)
-                            sh.TextFrame.TextRange.Text = new_txt
-                            changed_items.append({"slideId": int(sl.SlideID), "shapeIndex": sh_idx, "oldText": old_txt})
-                            replaced_count += 1
-            if changed_items:
-                snapshots.append(
-                    {
-                        "kind": "ppt_multi_text",
-                        "presentationName": str(pres.Name),
-                        "items": changed_items,
-                    }
-                )
-            return f"已在全套 PPT 中替换 {replaced_count} 处文本框内容", snapshots
-
-        if action_type == "ppt.set_notes":
-            notes = str(params.get("notes", ""))
-            append = bool(params.get("append", False))
-            old_notes = _get_notes_text(slide)
-            final_notes = (old_notes + "\n" + notes).strip() if append and old_notes else notes
-            _set_notes_text(slide, final_notes)
-            snapshots.append(
-                {
-                    "kind": "ppt_notes",
-                    "presentationName": str(pres.Name),
-                    "slideId": int(slide.SlideID),
-                    "oldNotes": old_notes,
-                }
-            )
-            return f"已更新第 {int(slide.SlideIndex)} 页演讲者备注", snapshots
-
-        if action_type == "ppt.audit_consistency":
-            fonts_seen: set[str] = set()
-            small_text_hits: list[str] = []
-            empty_slides: list[int] = []
-            total = int(pres.Slides.Count)
-            for s_idx in range(1, total + 1):
-                sl = pres.Slides(s_idx)
-                has_text = False
-                for sh_idx in range(1, int(sl.Shapes.Count) + 1):
-                    sh = sl.Shapes(sh_idx)
-                    if getattr(sh, "HasTextFrame", 0) and sh.TextFrame.HasText:
-                        txt = str(sh.TextFrame.TextRange.Text or "").strip()
-                        if txt:
-                            has_text = True
-                            try:
-                                fname = str(sh.TextFrame.TextRange.Font.Name or "").strip()
-                                if fname:
-                                    fonts_seen.add(fname)
-                                fsize = float(sh.TextFrame.TextRange.Font.Size or 0)
-                                if 0 < fsize < 12:
-                                    small_text_hits.append(f"第{s_idx}页({fsize:.0f}pt)")
-                            except Exception:
-                                pass
-                if not has_text:
-                    empty_slides.append(s_idx)
-            parts = [f"共扫描 {total} 页幻灯片"]
-            if len(fonts_seen) > 2:
-                parts.append(f"字体种类偏多({len(fonts_seen)}种: {', '.join(sorted(fonts_seen)[:5])})")
-            elif fonts_seen:
-                parts.append(f"字体较统一({', '.join(sorted(fonts_seen))})")
-            if small_text_hits:
-                parts.append(f"字号偏小(<12pt): {', '.join(small_text_hits[:8])}")
-            if empty_slides:
-                parts.append(f"空白页: {empty_slides}")
-            return " | ".join(parts), snapshots
-
-        if action_type == "ppt.export_notes":
-            items: list[str] = []
-            total = int(pres.Slides.Count)
-            count_with_notes = 0
-            for s_idx in range(1, total + 1):
-                sl = pres.Slides(s_idx)
-                note = _get_notes_text(sl).strip()
-                if note:
-                    count_with_notes += 1
-                    items.append(f"第 {s_idx} 页：{note}")
-            if count_with_notes == 0:
-                return f"已扫描 {total} 页，暂未发现演讲者备注。", snapshots
-            summary = f"已整理 {count_with_notes}/{total} 页备注：\n" + "\n".join(items)
-            if len(summary) > 2400:
-                summary = summary[:2400] + "\n…（内容较长已截断）"
-            return summary, snapshots
-
+    spec = get_action(action_type)
+    if spec is None or spec.domain != "ppt":
         raise OfficeBridgeError(f"未知的 PowerPoint 操作类型: {action_type}")
-    except Exception as err:
-        raise wrap_com_error(err, "PowerPoint") from err
+    invalidate_ppt_cache()
+    return spec.handler(action_type, params)

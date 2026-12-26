@@ -19,7 +19,8 @@
     "dist:win": "npm run build && npm run build:bridge && electron-builder --win nsis --publish never",
     "start": "electron .",
     "dev": "npm run build && electron .",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "node scripts/verify-parser.mjs && node tests/unit.test.mjs"
   },
   "dependencies": {
     "lucide-react": "^0.511.0",

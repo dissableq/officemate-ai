@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { CheckCircle2, Play, RotateCcw, AlertTriangle } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Copy, Play, RotateCcw } from 'lucide-react';
 import type { ActionExecuteItemResult, ActionPlan, ActionPreviewItem, OfficeAction } from '../types';
 
 interface ActionPreviewCardProps {
@@ -7,6 +7,7 @@ interface ActionPreviewCardProps {
   status?: 'pending' | 'applied' | 'failed' | 'undone';
   results?: ActionExecuteItemResult[];
   undoAvailable: number;
+  canUndo?: boolean;
   onApply: (actions: OfficeAction[]) => Promise<void>;
   onUndo: () => Promise<void>;
 }
@@ -22,6 +23,7 @@ export function ActionPreviewCard({
   status = 'pending',
   results,
   undoAvailable,
+  canUndo = true,
   onApply,
   onUndo,
 }: ActionPreviewCardProps) {
@@ -36,29 +38,60 @@ export function ActionPreviewCard({
     });
     setSelectedIds(initialChecked);
 
+    let active = true;
     void window.workbenchAPI
       .previewActions(plan.actions)
       .then((res) => {
+        if (!active) return;
         if (res.ok && Array.isArray(res.items)) {
           setPreviewItems(res.items);
+          setSelectedIds((prev) => {
+            const next = { ...prev };
+            res.items.forEach((item, idx) => {
+              const key = plan.actions[idx]?.id || `idx_${idx}`;
+              if (item && item.supported === false) {
+                next[key] = false;
+              }
+            });
+            return next;
+          });
         }
       })
       .catch(() => {
-        setPreviewItems([]);
+        if (active) setPreviewItems([]);
       });
+    return () => {
+      active = false;
+    };
   }, [plan]);
 
-  const toggleItem = (key: string) => {
+  const toggleItem = (key: string, supported: boolean) => {
+    if (!supported) return;
     setSelectedIds((prev) => ({ ...prev, [key]: !prev[key] }));
   };
 
-  const selectedActions = plan.actions.filter((act, idx) => selectedIds[act.id || `idx_${idx}`]);
-  const allSelected = plan.actions.length > 0 && selectedActions.length === plan.actions.length;
+  const supportedKeys = plan.actions
+    .map((act, idx) => ({
+      key: act.id || `idx_${idx}`,
+      supported: previewItems[idx]?.supported !== false,
+    }))
+    .filter((x) => x.supported);
+
+  const selectedActions = plan.actions.filter((act, idx) => {
+    const key = act.id || `idx_${idx}`;
+    const supported = previewItems[idx]?.supported !== false;
+    return supported && Boolean(selectedIds[key]);
+  });
+
+  const allSelected =
+    supportedKeys.length > 0 && selectedActions.length === supportedKeys.length;
 
   const toggleAll = () => {
     const next: Record<string, boolean> = {};
     plan.actions.forEach((act, idx) => {
-      next[act.id || `idx_${idx}`] = !allSelected;
+      const key = act.id || `idx_${idx}`;
+      const supported = previewItems[idx]?.supported !== false;
+      next[key] = supported ? !allSelected : false;
     });
     setSelectedIds(next);
   };
@@ -78,7 +111,7 @@ export function ActionPreviewCard({
       <div className="action-card-header">
         <span className="action-card-title">{plan.summary}</span>
         <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
-          {plan.actions.length >= 2 && status !== 'applied' && (
+          {supportedKeys.length >= 2 && status !== 'applied' && (
             <button
               type="button"
               className="mini-btn"
@@ -96,29 +129,31 @@ export function ActionPreviewCard({
         {plan.actions.map((act, idx) => {
           const key = act.id || `idx_${idx}`;
           const preview = previewItems[idx];
+          const supported = preview?.supported !== false;
           const risk = preview?.risk || 'low';
           const title = preview?.title || act.title || act.type;
           const target = preview?.target || String(act.params?.range || '当前选区');
           return (
-            <label key={key} className="action-row">
+            <label key={key} className={`action-row ${!supported ? 'unsupported' : ''}`}>
               <input
                 type="checkbox"
-                checked={Boolean(selectedIds[key])}
-                disabled={status === 'applied' || applying}
-                onChange={() => toggleItem(key)}
+                checked={supported && Boolean(selectedIds[key])}
+                disabled={!supported || status === 'applied' || applying}
+                onChange={() => toggleItem(key, supported)}
               />
               <div className="action-row-body">
                 <div className="action-row-title">{title}</div>
                 <div className="action-row-meta">
                   <span>范围: {target}</span>
-                  <span className={`risk-pill risk-${risk}`}>{RISK_LABEL[risk]}</span>
+                  {supported ? (
+                    <span className={`risk-pill risk-${risk}`}>{RISK_LABEL[risk]}</span>
+                  ) : (
+                    <span className="unsupported-pill">不支持的操作</span>
+                  )}
                   <span>{act.type}</span>
                 </div>
                 {act.params && Object.keys(act.params).length > 0 && (
-                  <details
-                    className="action-params-details"
-                    onClick={(e) => e.stopPropagation()}
-                  >
+                  <details className="action-params-details" onClick={(e) => e.stopPropagation()}>
                     <summary onClick={(e) => e.stopPropagation()}>查看参数</summary>
                     <pre className="action-params-pre">{JSON.stringify(act.params, null, 2)}</pre>
                   </details>
@@ -131,11 +166,24 @@ export function ActionPreviewCard({
 
       {results && results.length > 0 && (
         <div className="action-results">
-          {results.map((r, i) => (
-            <div key={r.id || i} className={r.ok ? 'result-ok' : 'result-err'}>
-              {r.ok ? `✓ ${r.message}` : `✕ ${r.error}`}
-            </div>
-          ))}
+          {results.map((r, i) => {
+            const lineText = r.ok ? `✓ ${r.message || '执行成功'}` : `✕ ${r.error || '执行失败'}`;
+            return (
+              <div key={r.id || i} className={`action-result-line ${r.ok ? 'result-ok' : 'result-err'}`}>
+                <span>{lineText}</span>
+                {lineText.length > 36 && (
+                  <button
+                    type="button"
+                    className="toast-icon-btn"
+                    title="复制该条结果"
+                    onClick={() => void window.workbenchAPI.writeClipboardText(r.ok ? r.message || '' : r.error || '')}
+                  >
+                    <Copy size={11} />
+                  </button>
+                )}
+              </div>
+            );
+          })}
         </div>
       )}
 
@@ -143,7 +191,7 @@ export function ActionPreviewCard({
         <span style={{ fontSize: '11.5px', color: 'var(--text-secondary)', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
           {status === 'applied' ? (
             <>
-              <CheckCircle2 size={13} color="#157347" /> 已写入文档
+              <CheckCircle2 size={13} color="var(--success)" /> 已写入文档
             </>
           ) : status === 'undone' ? (
             <>
@@ -151,15 +199,15 @@ export function ActionPreviewCard({
             </>
           ) : status === 'failed' ? (
             <>
-              <AlertTriangle size={13} color="#b91c1c" /> 执行出现错误，可重试
+              <AlertTriangle size={13} color="var(--danger)" /> 执行出现错误，可重试
             </>
           ) : (
-            `已勾选 ${selectedActions.length}/${plan.actions.length} 项`
+            `已勾选 ${selectedActions.length}/${supportedKeys.length || plan.actions.length} 项`
           )}
         </span>
 
         <div style={{ display: 'flex', gap: '6px' }}>
-          {status === 'applied' && undoAvailable > 0 && (
+          {status === 'applied' && canUndo && undoAvailable > 0 && (
             <button type="button" className="mini-btn" onClick={onUndo}>
               <RotateCcw size={12} />
               <span>撤销本次更改</span>

@@ -1,15 +1,30 @@
 from __future__ import annotations
 
-import re
+import time
 from typing import Any, Optional
-import pywintypes
-import win32com.client
 
-from com_attach import attach_word_by_hwnd
-from excel_ops import OfficeBridgeError, hex_to_bgr_int, wrap_com_error
+try:
+    import win32com.client  # type: ignore
+except ImportError:  # pragma: no cover - non-Windows offline tests
+    win32com = None  # type: ignore
+
+try:
+    from com_attach import attach_word_by_hwnd
+except ImportError:  # pragma: no cover - non-Windows offline tests
+    def attach_word_by_hwnd(_hwnd: Optional[int] = None) -> Any:
+        return None
+
+from com_utils import CM_TO_PT, OfficeBridgeError, hex_to_bgr_int, wrap_com_error
 
 
 _preferred_word_hwnd: Optional[int] = None
+_word_outline_cache: dict[str, Any] = {"sig": None, "ts": 0.0, "outline": [], "preview": "", "pages": 1, "words": 0}
+OUTLINE_CACHE_TTL_SEC = 3.0
+
+
+def invalidate_word_cache() -> None:
+    _word_outline_cache["sig"] = None
+    _word_outline_cache["ts"] = 0.0
 
 
 def set_preferred_word_hwnd(hwnd: Optional[int]) -> None:
@@ -43,14 +58,12 @@ WD_AUTOFIT_WINDOW = 2
 WD_HEADER_FOOTER_PRIMARY = 1
 WD_ALIGN_PAGE_NUMBER_CENTER = 1
 
-CM_TO_PT = 28.3465
-
 MARGIN_PRESETS_CM: dict[str, tuple[float, float, float, float]] = {
     "normal": (2.54, 2.54, 3.18, 3.18),
     "narrow": (1.27, 1.27, 1.27, 1.27),
     "moderate": (2.54, 2.54, 1.91, 1.91),
     "wide": (2.54, 2.54, 5.08, 5.08),
-    "official": (3.7, 3.5, 2.8, 2.6),  # GB/T 9704 公文版心页边距
+    "official": (3.7, 3.5, 2.8, 2.6),
 }
 
 TYPESET_PRESETS: dict[str, dict[str, Any]] = {
@@ -145,7 +158,7 @@ def get_word_app(allow_create: bool = False) -> Any:
     app = attach_word_by_hwnd(_preferred_word_hwnd)
     if app is not None:
         return app
-    if allow_create:
+    if allow_create and win32com is not None:
         app = win32com.client.DispatchEx("Word.Application")
         app.Visible = True
         return app
@@ -297,14 +310,9 @@ def _apply_page_setup(doc: Any, params: dict[str, Any]) -> None:
         ps.BottomMargin = bottom_cm * CM_TO_PT
         ps.LeftMargin = left_cm * CM_TO_PT
         ps.RightMargin = right_cm * CM_TO_PT
-    if params.get("topCm") is not None:
-        ps.TopMargin = float(params["topCm"]) * CM_TO_PT
-    if params.get("bottomCm") is not None:
-        ps.BottomMargin = float(params["bottomCm"]) * CM_TO_PT
-    if params.get("leftCm") is not None:
-        ps.LeftMargin = float(params["leftCm"]) * CM_TO_PT
-    if params.get("rightCm") is not None:
-        ps.RightMargin = float(params["rightCm"]) * CM_TO_PT
+    for key, attr in (("topCm", "TopMargin"), ("bottomCm", "BottomMargin"), ("leftCm", "LeftMargin"), ("rightCm", "RightMargin")):
+        if params.get(key) is not None:
+            setattr(ps, attr, float(params[key]) * CM_TO_PT)
 
     if params.get("headerText") is not None:
         for s_idx in range(1, int(doc.Sections.Count) + 1):
@@ -324,23 +332,16 @@ def _apply_page_setup(doc: Any, params: dict[str, Any]) -> None:
         for s_idx in range(1, int(doc.Sections.Count) + 1):
             ftr = doc.Sections(s_idx).Footers(WD_HEADER_FOOTER_PRIMARY)
             try:
-                ftr.PageNumbers.Add(
-                    PageNumberAlignment=WD_ALIGN_PAGE_NUMBER_CENTER,
-                    FirstPage=True,
-                )
+                ftr.PageNumbers.Add(PageNumberAlignment=WD_ALIGN_PAGE_NUMBER_CENTER, FirstPage=True)
             except Exception:
                 pass
 
 
-def get_word_context(app: Any = None) -> dict[str, Any]:
+def get_word_context(app: Any = None, force_full: bool = False) -> dict[str, Any]:
     try:
         wd = app or get_word_app(allow_create=False)
         if int(wd.Documents.Count) == 0:
-            return {
-                "app": "word",
-                "connected": False,
-                "reason": "Word 已打开但当前没有活动文档。",
-            }
+            return {"app": "word", "connected": False, "reason": "Word 已打开但当前没有活动文档。"}
         doc = wd.ActiveDocument
         sel = wd.Selection
         sel_start = int(sel.Start)
@@ -355,10 +356,11 @@ def get_word_context(app: Any = None) -> dict[str, Any]:
                     str(sel.Paragraphs(1).Range.Text or "").replace("\r", "").replace("\x07", "").strip()[:600]
                 )
         except Exception:
-            current_paragraph_text = ""
+            pass
 
+        content_end = int(doc.Content.End)
         ctx_start = max(0, sel_start - 300)
-        ctx_end = min(int(doc.Content.End), sel_end + 300)
+        ctx_end = min(content_end, sel_end + 300)
         cursor_context = ""
         try:
             cursor_context = str(doc.Range(ctx_start, ctx_end).Text or "").replace("\r", "\n")
@@ -368,55 +370,69 @@ def get_word_context(app: Any = None) -> dict[str, Any]:
         para_count = int(doc.Paragraphs.Count)
         table_count = int(doc.Tables.Count)
         section_count = int(doc.Sections.Count)
-        try:
-            page_count = int(doc.ComputeStatistics(2))
-        except Exception:
-            page_count = 1
-        try:
-            word_count = int(doc.ComputeStatistics(0))
-        except Exception:
-            word_count = len(str(doc.Content.Text or "").strip())
+        doc_name = str(doc.Name)
 
-        # Collect document body outline (up to 80 non-empty paragraphs) so AI can see & edit whole document
-        outline: list[dict[str, Any]] = []
-        preview_chunks: list[str] = []
-        preview_len = 0
-        max_scan = min(para_count, 160)
-        for idx in range(1, max_scan + 1):
+        cache_sig = (doc_name, content_end, para_count, table_count)
+        now = time.monotonic()
+        use_cache = (
+            not force_full
+            and _word_outline_cache["sig"] == cache_sig
+            and (now - float(_word_outline_cache["ts"])) < OUTLINE_CACHE_TTL_SEC
+        )
+
+        if use_cache:
+            page_count = int(_word_outline_cache["pages"])
+            word_count = int(_word_outline_cache["words"])
+            outline = list(_word_outline_cache["outline"])
+            doc_preview = str(_word_outline_cache["preview"])
+        else:
             try:
-                p = doc.Paragraphs(idx)
-                raw = str(p.Range.Text or "").replace("\r", "").replace("\x07", "").strip()
-                if not raw:
-                    continue
-                style_name = ""
-                try:
-                    style_name = str(p.Style.NameLocal or "")
-                except Exception:
-                    style_name = ""
-                is_heading = any(
-                    k in style_name.lower()
-                    for k in ("heading", "title", "标题")
-                )
-                if len(outline) < 60:
-                    outline.append(
-                        {
-                            "index": idx,
-                            "style": style_name,
-                            "isHeading": is_heading,
-                            "text": raw[:160],
-                        }
-                    )
-                if preview_len < 5000:
-                    line = f"[P{idx}{f'·{style_name}' if is_heading else ''}] {raw}"
-                    preview_chunks.append(line)
-                    preview_len += len(line) + 1
+                page_count = int(doc.ComputeStatistics(2))
             except Exception:
-                continue
+                page_count = 1
+            try:
+                word_count = int(doc.ComputeStatistics(0))
+            except Exception:
+                word_count = len(str(doc.Content.Text or "").strip())
+
+            outline = []
+            preview_chunks: list[str] = []
+            preview_len = 0
+            max_scan = min(para_count, 160)
+            for idx in range(1, max_scan + 1):
+                try:
+                    p = doc.Paragraphs(idx)
+                    raw = str(p.Range.Text or "").replace("\r", "").replace("\x07", "").strip()
+                    if not raw:
+                        continue
+                    style_name = ""
+                    try:
+                        style_name = str(p.Style.NameLocal or "")
+                    except Exception:
+                        pass
+                    is_heading = any(k in style_name.lower() for k in ("heading", "title", "标题"))
+                    if len(outline) < 60:
+                        outline.append({"index": idx, "style": style_name, "isHeading": is_heading, "text": raw[:160]})
+                    if preview_len < 5000:
+                        line = f"[P{idx}{f'·{style_name}' if is_heading else ''}] {raw}"
+                        preview_chunks.append(line)
+                        preview_len += len(line) + 1
+                except Exception:
+                    continue
+            doc_preview = "\n".join(preview_chunks)[:5200]
+            _word_outline_cache.update({
+                "sig": cache_sig,
+                "ts": now,
+                "outline": outline,
+                "preview": doc_preview,
+                "pages": page_count,
+                "words": word_count,
+            })
 
         return {
             "app": "word",
             "connected": True,
-            "documentName": str(doc.Name),
+            "documentName": doc_name,
             "selectionText": sel_text,
             "hasSelection": has_selection,
             "selectionStart": sel_start,
@@ -429,7 +445,7 @@ def get_word_context(app: Any = None) -> dict[str, Any]:
             "currentParagraphText": current_paragraph_text,
             "cursorContext": cursor_context[:1500],
             "documentOutline": outline,
-            "documentPreview": "\n".join(preview_chunks)[:5200],
+            "documentPreview": doc_preview,
         }
     except Exception as err:
         raise wrap_com_error(err, "Word") from err
@@ -443,14 +459,14 @@ def restore_word_snapshot(snap: dict[str, Any]) -> str:
     if str(doc.Name) != snap.get("documentName"):
         raise OfficeBridgeError(f"当前活动文档不是「{snap.get('documentName')}」，无法撤销。")
 
+    invalidate_word_cache()
     kind = snap.get("kind")
     if kind == "word_range_text":
         start = int(snap["start"])
         end = int(snap["newEnd"])
         old_text = str(snap["oldText"])
         max_end = int(doc.Content.End)
-        rng = doc.Range(min(start, max_end), min(end, max_end))
-        rng.Text = old_text
+        doc.Range(min(start, max_end), min(end, max_end)).Text = old_text
         return f"已撤销 Word 文档「{doc.Name}」的文本修改"
 
     if kind == "word_full_text":
@@ -458,8 +474,19 @@ def restore_word_snapshot(snap: dict[str, Any]) -> str:
         return f"已恢复 Word 文档「{doc.Name}」的原有全文内容"
 
     if kind == "word_delete_table":
-        idx = int(snap["tableIndex"])
-        if 1 <= idx <= int(doc.Tables.Count):
+        target_start = snap.get("tableStart")
+        total_tables = int(doc.Tables.Count)
+        if target_start is not None:
+            for t_idx in range(1, total_tables + 1):
+                tbl = doc.Tables(t_idx)
+                try:
+                    if int(tbl.Range.Start) == int(target_start):
+                        tbl.Delete()
+                        return "已删除插入的表格"
+                except Exception:
+                    continue
+        idx = int(snap.get("tableIndex") or 0)
+        if 1 <= idx <= total_tables:
             doc.Tables(idx).Delete()
         return "已删除插入的表格"
 
@@ -490,618 +517,11 @@ def restore_word_snapshot(snap: dict[str, Any]) -> str:
 
 
 def execute_word_action(action_type: str, params: dict[str, Any]) -> tuple[str, list[dict[str, Any]]]:
-    try:
-        wd = get_word_app(allow_create=False)
-        if int(wd.Documents.Count) == 0:
-            raise OfficeBridgeError("Word 当前没有活动文档。")
-        doc = wd.ActiveDocument
-        sel = wd.Selection
-        snapshots: list[dict[str, Any]] = []
+    import actions  # noqa: F401
+    from action_registry import get_action
 
-        if action_type == "word.replace_selection":
-            text = str(params.get("text", ""))
-            start = int(sel.Start)
-            old_text = str(sel.Text or "")
-            rng = sel.Range
-            rng.Text = text
-            new_end = int(rng.End)
-            snapshots.append(
-                {
-                    "kind": "word_range_text",
-                    "documentName": str(doc.Name),
-                    "start": start,
-                    "newEnd": new_end,
-                    "oldText": old_text,
-                }
-            )
-            return f"已替换选区文本（{len(text)} 字）", snapshots
-
-        if action_type == "word.replace_document":
-            old_text = str(doc.Content.Text or "")
-            blocks = params.get("blocks")
-            raw_text = params.get("text")
-
-            snapshots.append(
-                {
-                    "kind": "word_full_text",
-                    "documentName": str(doc.Name),
-                    "oldText": old_text,
-                }
-            )
-
-            doc.Content.Text = ""
-            if isinstance(blocks, list) and blocks:
-                for b_idx, blk in enumerate(blocks):
-                    if not isinstance(blk, dict):
-                        continue
-                    b_text = str(blk.get("text") or "")
-                    b_type = str(blk.get("type") or "normal").lower().strip()
-                    end_pos = max(0, int(doc.Content.End) - 1)
-                    rng = doc.Range(end_pos, end_pos)
-                    rng.Text = (("\n" if b_idx > 0 else "") + b_text)
-                    target_rng = doc.Paragraphs(int(doc.Paragraphs.Count)).Range
-                    if b_type in WD_STYLE_MAP:
-                        try:
-                            target_rng.Style = WD_STYLE_MAP[b_type]
-                        except Exception:
-                            pass
-                    elif b_type == "bullet":
-                        try:
-                            target_rng.ListFormat.ApplyBulletDefault()
-                        except Exception:
-                            pass
-                    elif b_type == "number":
-                        try:
-                            target_rng.ListFormat.ApplyNumberDefault()
-                        except Exception:
-                            pass
-                return f"已按结构重写整篇文档（共 {len(blocks)} 个内容块）", snapshots
-
-            text_str = str(raw_text or "")
-            lines = text_str.splitlines()
-            if any(re.match(r"^#{1,3}\s+", ln.strip()) for ln in lines):
-                for l_idx, ln in enumerate(lines):
-                    stripped = ln.strip()
-                    style_key = "normal"
-                    is_bullet = False
-                    content_line = ln
-                    if stripped.startswith("### "):
-                        style_key = "heading3"
-                        content_line = stripped[4:].strip()
-                    elif stripped.startswith("## "):
-                        style_key = "heading2"
-                        content_line = stripped[3:].strip()
-                    elif stripped.startswith("# "):
-                        style_key = "heading1"
-                        content_line = stripped[2:].strip()
-                    elif stripped.startswith("- ") or stripped.startswith("* "):
-                        is_bullet = True
-                        content_line = stripped[2:].strip()
-
-                    end_pos = max(0, int(doc.Content.End) - 1)
-                    rng = doc.Range(end_pos, end_pos)
-                    rng.Text = (("\n" if l_idx > 0 else "") + content_line)
-                    p_rng = doc.Paragraphs(int(doc.Paragraphs.Count)).Range
-                    if style_key in WD_STYLE_MAP:
-                        try:
-                            p_rng.Style = WD_STYLE_MAP[style_key]
-                        except Exception:
-                            pass
-                    if is_bullet:
-                        try:
-                            p_rng.ListFormat.ApplyBulletDefault()
-                        except Exception:
-                            pass
-            else:
-                doc.Content.Text = text_str
-            return f"已更新整篇 Word 文档主体（{len(text_str)} 字）", snapshots
-
-        if action_type == "word.update_paragraph":
-            p_idx = int(params.get("paragraphIndex", 1))
-            total_p = int(doc.Paragraphs.Count)
-            if p_idx < 1 or p_idx > total_p:
-                raise OfficeBridgeError(f"段落号 {p_idx} 超出范围（文档共 {total_p} 段）。")
-            mode = str(params.get("mode", "replace")).lower().strip()
-            text = str(params.get("text", ""))
-            style_key = str(params.get("style", "")).lower().strip()
-
-            target_para = doc.Paragraphs(p_idx)
-            p_rng = target_para.Range
-            old_text = str(p_rng.Text or "")
-            start = int(p_rng.Start)
-
-            if mode == "delete":
-                p_rng.Delete()
-                snapshots.append(
-                    {
-                        "kind": "word_range_text",
-                        "documentName": str(doc.Name),
-                        "start": start,
-                        "newEnd": start,
-                        "oldText": old_text,
-                    }
-                )
-                return f"已删除第 {p_idx} 段", snapshots
-
-            if mode == "insert_before":
-                ins_rng = doc.Range(start, start)
-                ins_rng.Text = text + "\n"
-                if style_key in WD_STYLE_MAP:
-                    try:
-                        ins_rng.Style = WD_STYLE_MAP[style_key]
-                    except Exception:
-                        pass
-                snapshots.append(
-                    {
-                        "kind": "word_range_text",
-                        "documentName": str(doc.Name),
-                        "start": start,
-                        "newEnd": int(ins_rng.End),
-                        "oldText": "",
-                    }
-                )
-                return f"已在第 {p_idx} 段前插入新段落", snapshots
-
-            if mode == "insert_after":
-                end_pos = int(p_rng.End)
-                ins_rng = doc.Range(end_pos, end_pos)
-                ins_rng.Text = text + "\n"
-                if style_key in WD_STYLE_MAP:
-                    try:
-                        ins_rng.Style = WD_STYLE_MAP[style_key]
-                    except Exception:
-                        pass
-                snapshots.append(
-                    {
-                        "kind": "word_range_text",
-                        "documentName": str(doc.Name),
-                        "start": end_pos,
-                        "newEnd": int(ins_rng.End),
-                        "oldText": "",
-                    }
-                )
-                return f"已在第 {p_idx} 段后插入新段落", snapshots
-
-            # Default: replace paragraph text while preserving trailing paragraph mark
-            replace_end = max(start, int(p_rng.End) - 1) if old_text.endswith("\r") else int(p_rng.End)
-            edit_rng = doc.Range(start, replace_end)
-            old_body = str(edit_rng.Text or "")
-            edit_rng.Text = text
-            if style_key in WD_STYLE_MAP:
-                try:
-                    edit_rng.Style = WD_STYLE_MAP[style_key]
-                except Exception:
-                    pass
-            snapshots.append(
-                {
-                    "kind": "word_range_text",
-                    "documentName": str(doc.Name),
-                    "start": start,
-                    "newEnd": int(edit_rng.End),
-                    "oldText": old_body,
-                }
-            )
-            return f"已更新第 {p_idx} 段内容", snapshots
-
-        if action_type == "word.insert_text":
-            text = str(params.get("text", ""))
-            position = str(params.get("position", "cursor")).lower()
-            style_key = str(params.get("style", "")).lower()
-            if position == "start":
-                rng = doc.Range(0, 0)
-            elif position == "end":
-                rng = doc.Range(max(0, int(doc.Content.End) - 1), max(0, int(doc.Content.End) - 1))
-            else:
-                rng = doc.Range(int(sel.End), int(sel.End))
-            start = int(rng.Start)
-            insert_str = ("\n" + text) if position == "end" and start > 0 else (text + "\n" if position == "start" else text)
-            rng.Text = insert_str
-            new_end = int(rng.End)
-            if style_key in WD_STYLE_MAP:
-                try:
-                    rng.Style = WD_STYLE_MAP[style_key]
-                except Exception:
-                    pass
-            snapshots.append(
-                {
-                    "kind": "word_range_text",
-                    "documentName": str(doc.Name),
-                    "start": start,
-                    "newEnd": new_end,
-                    "oldText": "",
-                }
-            )
-            return f"已在 Word 中插入文本（{len(text)} 字）", snapshots
-
-        if action_type == "word.insert_table":
-            headers = params.get("headers") or []
-            rows_data = params.get("rows") or []
-            total_rows = (1 if headers else 0) + len(rows_data)
-            if total_rows == 0:
-                raise OfficeBridgeError("word.insert_table 需要至少提供 headers 或 rows。")
-            total_cols = max(
-                len(headers),
-                max((len(r) if isinstance(r, list) else 1 for r in rows_data), default=0),
-            )
-            if total_cols == 0:
-                raise OfficeBridgeError("表格列数不能为 0。")
-
-            position = str(params.get("position", "cursor")).lower()
-            if position == "end":
-                rng = doc.Range(max(0, int(doc.Content.End) - 1), max(0, int(doc.Content.End) - 1))
-            else:
-                rng = doc.Range(int(sel.End), int(sel.End))
-
-            table = doc.Tables.Add(rng, total_rows, total_cols)
-            all_rows: list[list[Any]] = []
-            if headers:
-                all_rows.append(list(headers))
-            for r in rows_data:
-                all_rows.append(list(r) if isinstance(r, list) else [r])
-
-            for r_idx, row_vals in enumerate(all_rows, start=1):
-                for c_idx in range(1, total_cols + 1):
-                    val = row_vals[c_idx - 1] if c_idx - 1 < len(row_vals) else ""
-                    cell_rng = table.Cell(r_idx, c_idx).Range
-                    cell_rng.Text = "" if val is None else str(val)
-
-            _format_single_table(
-                table,
-                {
-                    "borders": True,
-                    "autoFit": True,
-                    "headerFillColor": params.get("headerFillColor", "#EFF6FF"),
-                    "headerFontColor": params.get("headerFontColor", "#1E3A8A"),
-                    "zebraFillColor": params.get("zebraFillColor", "#F8FAFC"),
-                },
-            )
-
-            snapshots.append(
-                {
-                    "kind": "word_delete_table",
-                    "documentName": str(doc.Name),
-                    "tableIndex": int(doc.Tables.Count),
-                }
-            )
-            return f"已插入并美化 {total_rows}×{total_cols} Word 表格", snapshots
-
-        if action_type == "word.format_selection":
-            rng = sel.Range
-            _apply_font_and_paragraph_format(rng, params)
-            snapshots.append(
-                {
-                    "kind": "word_native_undo",
-                    "documentName": str(doc.Name),
-                    "steps": 1,
-                }
-            )
-            return "已应用 Word 选中内容格式", snapshots
-
-        if action_type == "word.format_paragraphs":
-            scope = str(params.get("scope", "document")).lower().strip()
-            indices = params.get("paragraphIndices")
-            if scope == "selection":
-                _apply_font_and_paragraph_format(sel.Range, params)
-                label = "当前选区"
-            elif scope == "paragraphs" and isinstance(indices, list) and indices:
-                total_p = int(doc.Paragraphs.Count)
-                applied = 0
-                for raw_i in indices:
-                    idx = int(raw_i)
-                    if 1 <= idx <= total_p:
-                        _apply_font_and_paragraph_format(doc.Paragraphs(idx).Range, params)
-                        applied += 1
-                label = f"指定 {applied} 个段落"
-            else:
-                _apply_font_and_paragraph_format(doc.Content, params)
-                label = "整篇文档主体"
-
-            snapshots.append(
-                {
-                    "kind": "word_native_undo",
-                    "documentName": str(doc.Name),
-                    "steps": 1,
-                }
-            )
-            return f"已对{label}应用排版格式", snapshots
-
-        if action_type == "word.auto_typeset":
-            preset_key = str(params.get("preset", "business")).lower().strip()
-            cfg = dict(TYPESET_PRESETS.get(preset_key, TYPESET_PRESETS["business"]))
-            for key in (
-                "titleFont",
-                "titleSize",
-                "titleColor",
-                "headingFont",
-                "bodyFont",
-                "bodySize",
-                "bodyColor",
-                "lineSpacing",
-                "spaceAfter",
-                "firstLineIndentChars",
-                "align",
-                "margins",
-            ):
-                if params.get(key) is not None:
-                    cfg[key] = params[key]
-
-            # 1. Page setup
-            _apply_page_setup(
-                doc,
-                {
-                    "margins": cfg.get("margins", "normal"),
-                    "orientation": params.get("orientation"),
-                    "headerText": params.get("headerText"),
-                    "footerText": params.get("footerText"),
-                    "addPageNumbers": params.get("addPageNumbers", True),
-                },
-            )
-
-            # 2. Base body formatting across whole document
-            _apply_font_and_paragraph_format(
-                doc.Content,
-                {
-                    "fontName": cfg["bodyFont"],
-                    "fontSize": cfg["bodySize"],
-                    "fontColor": cfg["bodyColor"],
-                    "lineSpacing": cfg["lineSpacing"],
-                    "spaceAfter": cfg["spaceAfter"],
-                    "firstLineIndentChars": cfg["firstLineIndentChars"],
-                    "align": cfg["align"],
-                },
-            )
-
-            # 3. Format headings / title paragraphs distinctly
-            para_count = int(doc.Paragraphs.Count)
-            for idx in range(1, para_count + 1):
-                try:
-                    p = doc.Paragraphs(idx)
-                    txt = str(p.Range.Text or "").replace("\r", "").replace("\x07", "").strip()
-                    if not txt:
-                        continue
-                    style_name = ""
-                    try:
-                        style_name = str(p.Style.NameLocal or "").lower()
-                    except Exception:
-                        style_name = ""
-
-                    is_title = "title" in style_name or (idx == 1 and len(txt) <= 40 and not txt.endswith(("。", ".", "；", ";")))
-                    is_h1 = "heading 1" in style_name or "标题 1" in style_name or bool(re.match(r"^[一二三四五六七八九十]+、", txt))
-                    is_h2 = "heading 2" in style_name or "标题 2" in style_name or bool(re.match(r"^（[一二三四五六七八九十]+）|^\d+\.\d+\s+", txt))
-                    is_h3 = "heading 3" in style_name or "标题 3" in style_name
-
-                    if is_title and not (is_h1 or is_h2 or is_h3):
-                        _apply_font_and_paragraph_format(
-                            p.Range,
-                            {
-                                "fontName": cfg["titleFont"],
-                                "fontSize": cfg["titleSize"],
-                                "fontColor": cfg["titleColor"],
-                                "bold": True,
-                                "align": "center",
-                                "firstLineIndentChars": 0,
-                                "spaceBefore": 6,
-                                "spaceAfter": 12,
-                            },
-                        )
-                    elif is_h1:
-                        _apply_font_and_paragraph_format(
-                            p.Range,
-                            {
-                                "fontName": cfg["headingFont"],
-                                "fontSize": cfg["h1Size"],
-                                "fontColor": cfg["headingColor"],
-                                "bold": True,
-                                "align": "left",
-                                "firstLineIndentChars": 0,
-                                "spaceBefore": 12,
-                                "spaceAfter": 6,
-                            },
-                        )
-                    elif is_h2:
-                        _apply_font_and_paragraph_format(
-                            p.Range,
-                            {
-                                "fontName": cfg["headingFont"],
-                                "fontSize": cfg["h2Size"],
-                                "fontColor": cfg["headingColor"],
-                                "bold": True,
-                                "align": "left",
-                                "firstLineIndentChars": 0,
-                                "spaceBefore": 8,
-                                "spaceAfter": 4,
-                            },
-                        )
-                    elif is_h3:
-                        _apply_font_and_paragraph_format(
-                            p.Range,
-                            {
-                                "fontName": cfg["headingFont"],
-                                "fontSize": cfg["h3Size"],
-                                "fontColor": cfg["headingColor"],
-                                "bold": True,
-                                "align": "left",
-                                "firstLineIndentChars": 0,
-                                "spaceBefore": 6,
-                                "spaceAfter": 3,
-                            },
-                        )
-                except Exception:
-                    continue
-
-            # 4. Format all tables in document
-            if params.get("formatTables", True):
-                for t_idx in range(1, int(doc.Tables.Count) + 1):
-                    try:
-                        _format_single_table(
-                            doc.Tables(t_idx),
-                            {
-                                "borders": True,
-                                "autoFit": True,
-                                "fontName": cfg["bodyFont"],
-                                "fontSize": max(9.5, float(cfg["bodySize"]) - 1),
-                                "headerFillColor": cfg.get("headerFill"),
-                                "headerFontColor": cfg.get("headerFontColor"),
-                                "zebraFillColor": cfg.get("zebraFill"),
-                            },
-                        )
-                    except Exception:
-                        continue
-
-            snapshots.append(
-                {
-                    "kind": "word_native_undo",
-                    "documentName": str(doc.Name),
-                    "steps": 1,
-                }
-            )
-            return f"已完成全文智能排版（风格：{preset_key}，涵盖标题层级、正文段落、页边距与表格）", snapshots
-
-        if action_type == "word.page_setup":
-            _apply_page_setup(doc, params)
-            snapshots.append(
-                {
-                    "kind": "word_native_undo",
-                    "documentName": str(doc.Name),
-                    "steps": 1,
-                }
-            )
-            return "已更新 Word 页面设置（页边距/方向/页眉页脚与页码）", snapshots
-
-        if action_type == "word.find_replace":
-            find_text = str(params.get("find") or "")
-            replace_with = str(params.get("replaceWith") or "")
-            if not find_text:
-                raise OfficeBridgeError("word.find_replace 需要提供查找词 find。")
-            match_case = bool(params.get("matchCase", False))
-            scope = str(params.get("scope", "document")).lower().strip()
-            target_rng = sel.Range if scope == "selection" else doc.Content
-            old_text = str(doc.Content.Text or "")
-            find_obj = target_rng.Find
-            find_obj.ClearFormatting()
-            find_obj.Replacement.ClearFormatting()
-            find_obj.Execute(
-                FindText=find_text,
-                MatchCase=match_case,
-                MatchWholeWord=False,
-                MatchWildcards=False,
-                MatchSoundsLike=False,
-                MatchAllWordForms=False,
-                Forward=True,
-                Wrap=1,
-                Format=False,
-                ReplaceWith=replace_with,
-                Replace=WD_REPLACE_ALL,
-            )
-            snapshots.append(
-                {
-                    "kind": "word_full_text",
-                    "documentName": str(doc.Name),
-                    "oldText": old_text,
-                }
-            )
-            return f"已完成查找替换：「{find_text}」→「{replace_with}」", snapshots
-
-        if action_type == "word.insert_page_break":
-            position = str(params.get("position", "cursor")).lower().strip()
-            if position == "end":
-                rng = doc.Range(max(0, int(doc.Content.End) - 1), max(0, int(doc.Content.End) - 1))
-            elif position == "before_paragraph" and params.get("paragraphIndex"):
-                p_idx = int(params["paragraphIndex"])
-                if 1 <= p_idx <= int(doc.Paragraphs.Count):
-                    start = int(doc.Paragraphs(p_idx).Range.Start)
-                    rng = doc.Range(start, start)
-                else:
-                    rng = sel.Range
-            else:
-                rng = doc.Range(int(sel.End), int(sel.End))
-            rng.InsertBreak(Type=WD_PAGE_BREAK)
-            snapshots.append(
-                {
-                    "kind": "word_native_undo",
-                    "documentName": str(doc.Name),
-                    "steps": 1,
-                }
-            )
-            return "已插入分页符", snapshots
-
-        if action_type == "word.format_tables":
-            total_tables = int(doc.Tables.Count)
-            if total_tables == 0:
-                raise OfficeBridgeError("当前文档中没有可格式化的表格。")
-            t_index = params.get("tableIndex")
-            if t_index is not None:
-                idx = int(t_index)
-                if idx < 1 or idx > total_tables:
-                    raise OfficeBridgeError(f"表格序号 {idx} 超出范围（文档共 {total_tables} 个表格）。")
-                _format_single_table(doc.Tables(idx), params)
-                msg = f"已美化第 {idx} 个 Word 表格"
-            else:
-                for idx in range(1, total_tables + 1):
-                    _format_single_table(doc.Tables(idx), params)
-                msg = f"已统一美化全文全部 {total_tables} 个表格"
-            snapshots.append(
-                {
-                    "kind": "word_native_undo",
-                    "documentName": str(doc.Name),
-                    "steps": 1,
-                }
-            )
-            return msg, snapshots
-
-        if action_type == "word.add_comment":
-            comment_text = str(params.get("text") or "").strip()
-            if not comment_text:
-                raise OfficeBridgeError("word.add_comment 需要提供批注内容 text。")
-            rng = sel.Range
-            doc.Comments.Add(Range=rng, Text=comment_text)
-            snapshots.append(
-                {
-                    "kind": "word_delete_comment",
-                    "documentName": str(doc.Name),
-                    "commentIndex": int(doc.Comments.Count),
-                }
-            )
-            return f"已添加审阅批注：{comment_text[:30]}", snapshots
-
-        if action_type == "word.set_track_changes":
-            enabled = bool(params.get("enabled", True))
-            old_state = bool(getattr(doc, "TrackRevisions", False))
-            doc.TrackRevisions = enabled
-            if bool(params.get("showRevisions", enabled)):
-                try:
-                    doc.ShowRevisions = enabled
-                except Exception:
-                    pass
-            snapshots.append(
-                {
-                    "kind": "word_track_changes",
-                    "documentName": str(doc.Name),
-                    "oldState": old_state,
-                }
-            )
-            state_label = "开启" if enabled else "关闭"
-            prev_label = "已开启" if old_state else "已关闭"
-            return f"已{state_label} Word 修订模式（原状态：{prev_label}）", snapshots
-
-        if action_type == "word.export_comments":
-            total_comments = int(doc.Comments.Count)
-            if total_comments == 0:
-                return f"当前文档「{doc.Name}」暂无审阅批注。", snapshots
-            items = []
-            for idx in range(1, min(total_comments, 30) + 1):
-                cm = doc.Comments(idx)
-                author = str(getattr(cm, "Author", "") or "审阅人").strip()
-                scope_txt = str(getattr(cm.Scope, "Text", "") or "").replace("\r", " ").strip()[:60]
-                body_txt = str(getattr(cm.Range, "Text", "") or "").replace("\r", " ").strip()
-                items.append(f"{idx}. [{author}] 「{scope_txt}」→ {body_txt}")
-            summary = f"已提取 {total_comments} 条批注：\n" + "\n".join(items)
-            if len(summary) > 2400:
-                summary = summary[:2400] + "\n…（内容较长已截断）"
-            elif total_comments > 30:
-                summary += f"\n…（其余 {total_comments - 30} 条已省略）"
-            return summary, snapshots
-
+    spec = get_action(action_type)
+    if spec is None or spec.domain != "word":
         raise OfficeBridgeError(f"未知的 Word 操作类型: {action_type}")
-    except Exception as err:
-        raise wrap_com_error(err, "Word") from err
+    invalidate_word_cache()
+    return spec.handler(action_type, params)

@@ -38,6 +38,12 @@ $BridgePaths = Join-Path $Root 'python-bridge'
   --hidden-import=win32gui `
   --hidden-import=win32con `
   --hidden-import=win32process `
+  --hidden-import=com_utils `
+  --hidden-import=action_registry `
+  --hidden-import=actions `
+  --hidden-import=actions.excel_actions `
+  --hidden-import=actions.word_actions `
+  --hidden-import=actions.ppt_actions `
   --collect-binaries=pywin32_system32 `
   --collect-all=pywin32 `
   $ServerPy

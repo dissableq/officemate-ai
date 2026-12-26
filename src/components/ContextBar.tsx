@@ -1,11 +1,14 @@
 import { useState } from 'react';
 import { ChevronDown, ChevronUp, Copy, FileSpreadsheet, RefreshCw, RotateCcw, Wand2 } from 'lucide-react';
-import type { OfficeAction, OfficeAppType, OfficeContext } from '../types';
+import { INSTANT_ACTIONS } from '../config/actionsCatalog';
+import type { OfficeAction, OfficeContext } from '../types';
 
 interface ContextBarProps {
   context: OfficeContext | null;
   targetWindowValue: string;
   undoAvailable?: number;
+  compact?: boolean;
+  onToggleCompact?: () => void;
   onChangeTargetWindow: (val: string) => void;
   onRefresh: () => void;
   onOpenDemoExcel: () => void;
@@ -13,142 +16,6 @@ interface ContextBarProps {
   onQuickAction?: (actions: OfficeAction[], label: string) => Promise<void>;
   onNotify: (msg: string) => void;
 }
-
-const INSTANT_ACTIONS: Record<OfficeAppType, Array<{ label: string; desc: string; actions: OfficeAction[] }>> = {
-  excel: [
-    {
-      label: '商务美化整表',
-      desc: '免等待 AI，直接统一字体、深蓝表头、斑马纹、边框、冻结首行与自动列宽（可撤销）',
-      actions: [
-        {
-          type: 'excel.format_sheet',
-          title: '商务美化整表',
-          params: { range: 'USED_RANGE', style: 'business', freezeHeader: true, autoFilter: true, autoFit: true },
-        },
-      ],
-    },
-    {
-      label: '横向一页宽打印',
-      desc: '免等待 AI，直接配置横向纸张、所有列适应一页宽、窄边距与打印表头',
-      actions: [
-        {
-          type: 'excel.page_setup',
-          title: '横向一页宽打印排版',
-          params: {
-            orientation: 'landscape',
-            fitToPagesWide: 1,
-            fitToPagesTall: 0,
-            margins: 'narrow',
-            centerHorizontally: true,
-            printGridlines: true,
-            printTitleRows: '$1:$1',
-          },
-        },
-      ],
-    },
-    {
-      label: '智能去重',
-      desc: '按当前已用数据区域快速清除完全重复的数据行（可撤销）',
-      actions: [
-        {
-          type: 'excel.clean_data',
-          title: '整表去重',
-          params: { range: 'USED_RANGE', operations: ['deduplicate'] },
-        },
-      ],
-    },
-    {
-      label: '公式报错诊断',
-      desc: '扫描整张工作表中的 #REF! / #DIV/0! / #N/A / #VALUE! 等错误并定位公式',
-      actions: [
-        {
-          type: 'excel.diagnose_formulas',
-          title: '公式报错诊断',
-          params: {},
-        },
-      ],
-    },
-  ],
-  word: [
-    {
-      label: '商务一键排版',
-      desc: '免等待 AI，直接按商务规范统一标题层级、正文行距、页边距、页码与表格样式（可撤销）',
-      actions: [
-        {
-          type: 'word.auto_typeset',
-          title: '商务一键排版',
-          params: { preset: 'business', addPageNumbers: true, formatTables: true },
-        },
-      ],
-    },
-    {
-      label: '公文/学术排版',
-      desc: '免等待 AI，按宋体小四、1.5 倍行距、首行缩进 2 字符与两端对齐规范排版（可撤销）',
-      actions: [
-        {
-          type: 'word.auto_typeset',
-          title: '公文/学术规范排版',
-          params: { preset: 'academic', addPageNumbers: true, formatTables: true },
-        },
-      ],
-    },
-    {
-      label: '美化全文表格',
-      desc: '统一美化文档中所有表格为深色表头 + 斑马纹并自适应窗口列宽',
-      actions: [
-        {
-          type: 'word.format_tables',
-          title: '美化全文表格',
-          params: {
-            style: 'business',
-            headerFillColor: '#1E3A8A',
-            headerFontColor: '#FFFFFF',
-            zebraFillColor: '#F8FAFC',
-            fontName: '微软雅黑',
-            fontSize: 10,
-            autoFit: true,
-          },
-        },
-      ],
-    },
-    {
-      label: '开启修订模式',
-      desc: '开启 Word 修订留痕（Track Changes），方便修改合同/公文时逐条核对',
-      actions: [
-        {
-          type: 'word.set_track_changes',
-          title: '开启修订留痕',
-          params: { enabled: true },
-        },
-      ],
-    },
-  ],
-  ppt: [
-    {
-      label: '全套商务蓝排版',
-      desc: '免等待 AI，统一全部幻灯片背景、标题与正文字体字号及行距（可撤销）',
-      actions: [
-        {
-          type: 'ppt.auto_typeset',
-          title: '全套商务蓝排版',
-          params: { theme: 'corporate_blue' },
-        },
-      ],
-    },
-    {
-      label: '一致性体检',
-      desc: '扫描全套 PPT 的字体种类、过小字号(<12pt)与空白页',
-      actions: [
-        {
-          type: 'ppt.audit_consistency',
-          title: 'PPT 一致性体检',
-          params: {},
-        },
-      ],
-    },
-  ],
-  none: [],
-};
 
 function colLetter(idx: number): string {
   let n = idx;
@@ -162,9 +29,7 @@ function colLetter(idx: number): string {
 }
 
 function cleanWindowTitle(title: string): string {
-  return title
-    .replace(/\s*-\s*(Microsoft\s+)?(Excel|Word|PowerPoint)$/i, '')
-    .trim();
+  return title.replace(/\s*-\s*(Microsoft\s+)?(Excel|Word|PowerPoint)$/i, '').trim();
 }
 
 function buildCopyText(ctx: OfficeContext): string {
@@ -190,8 +55,7 @@ function buildCopyText(ctx: OfficeContext): string {
   }
   if (ctx.app === 'ppt') {
     if (ctx.selectedText?.trim()) return ctx.selectedText.trim();
-    const lines = (ctx.shapes || []).map((s) => s.text.trim()).filter(Boolean);
-    return lines.join('\n\n');
+    return (ctx.shapes || []).map((s) => s.text.trim()).filter(Boolean).join('\n\n');
   }
   return '';
 }
@@ -200,6 +64,8 @@ export function ContextBar({
   context,
   targetWindowValue,
   undoAvailable = 0,
+  compact = false,
+  onToggleCompact,
   onChangeTargetWindow,
   onRefresh,
   onOpenDemoExcel,
@@ -243,7 +109,7 @@ export function ContextBar({
           <span className="context-addr" title={`当前选区 ${context.effectiveAddress || context.selectionAddress}`}>
             选区 {context.effectiveAddress || context.selectionAddress}
           </span>
-          {context.usedRangeAddress && (
+          {!compact && context.usedRangeAddress && (
             <span className="context-pill-muted" title="整张工作表已用数据范围">
               整表 {context.usedRangeAddress}
             </span>
@@ -263,9 +129,11 @@ export function ContextBar({
               ? `已选 ${(context.selectionText || '').length} 字`
               : `${context.pageCount || 1} 页 · ${context.wordCount || 0} 字`}
           </span>
-          <span className="context-pill-muted">
-            {context.paragraphCount || 0} 段{(context.tableCount || 0) > 0 ? ` · ${context.tableCount} 表` : ''}
-          </span>
+          {!compact && (
+            <span className="context-pill-muted">
+              {context.paragraphCount || 0} 段{(context.tableCount || 0) > 0 ? ` · ${context.tableCount} 表` : ''}
+            </span>
+          )}
         </>
       );
     }
@@ -279,7 +147,7 @@ export function ContextBar({
           <span className="context-addr">
             第 {context.currentSlideIndex || 1}/{context.slideCount || 0} 页
           </span>
-          {context.selectedShapeName && (
+          {!compact && context.selectedShapeName && (
             <span className="context-pill-muted">{context.selectedShapeName}</span>
           )}
         </>
@@ -305,7 +173,7 @@ export function ContextBar({
           {(windows.length >= 2 || targetWindowValue !== 'auto') && (
             <select
               className="mini-btn"
-              style={{ maxWidth: '140px' }}
+              style={{ maxWidth: '132px' }}
               value={targetWindowValue}
               onChange={(e) => onChangeTargetWindow(e.target.value)}
               title="多文档并开时可手动锁定具体文档窗口，或选自动跟随"
@@ -323,49 +191,39 @@ export function ContextBar({
           )}
 
           {!connected && (
-            <button
-              type="button"
-              className="mini-btn primary"
-              onClick={onOpenDemoExcel}
-              title="立即打开一个示例销售表格体验"
-            >
+            <button type="button" className="mini-btn primary" onClick={onOpenDemoExcel} title="立即打开一个示例销售表格体验">
               <FileSpreadsheet size={12} />
               <span>示例表格</span>
             </button>
           )}
 
           {connected && undoAvailable > 0 && onUndo && (
-            <button
-              type="button"
-              className="mini-btn"
-              onClick={onUndo}
-              title={`撤销上一批写入 Office 的修改（可撤销 ${undoAvailable} 步）`}
-            >
+            <button type="button" className="mini-btn" onClick={onUndo} title={`撤销上一批写入 Office 的修改（可撤销 ${undoAvailable} 步）`}>
               <RotateCcw size={12} />
-              <span>撤销 ({undoAvailable})</span>
+              <span>{undoAvailable}</span>
             </button>
           )}
 
           {connected && (
-            <button
-              type="button"
-              className="mini-btn"
-              onClick={() => void handleCopySelection()}
-              title="复制当前内容"
-            >
+            <button type="button" className="mini-btn" onClick={() => void handleCopySelection()} title="复制当前内容">
               <Copy size={12} />
             </button>
           )}
 
-          {connected && (
+          {connected && onToggleCompact && (
             <button
               type="button"
-              className="mini-btn"
-              onClick={() => setExpanded((v) => !v)}
-              title="展开或收起实时内容预览"
+              className={`mini-btn ${compact ? '' : 'active'}`}
+              onClick={onToggleCompact}
+              title={compact ? '展开「免 AI 直出」快捷条' : '折叠「免 AI 直出」快捷条释放空间'}
             >
+              <Wand2 size={12} />
+            </button>
+          )}
+
+          {connected && (
+            <button type="button" className="mini-btn" onClick={() => setExpanded((v) => !v)} title="展开或收起实时内容预览">
               {expanded ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
-              <span>{expanded ? '收起' : '预览'}</span>
             </button>
           )}
 
@@ -375,7 +233,7 @@ export function ContextBar({
         </div>
       </div>
 
-      {connected && onQuickAction && instantActions.length > 0 && (
+      {connected && !compact && onQuickAction && instantActions.length > 0 && (
         <div className="instant-action-strip">
           <span className="instant-action-tag">
             <Wand2 size={11} />
@@ -383,7 +241,7 @@ export function ContextBar({
           </span>
           {instantActions.map((item) => (
             <button
-              key={item.label}
+              key={item.id}
               type="button"
               className="mini-btn"
               disabled={runningLabel !== null}
@@ -416,12 +274,11 @@ export function ContextBar({
                 ? '（空白单元格）'
                 : String(previewRows[0]?.[0])}
             </span>
-            {typeof context.formulas?.[0]?.[0] === 'string' &&
-              (context.formulas[0][0] as string).startsWith('=') && (
-                <span style={{ color: 'var(--accent)', fontFamily: 'var(--font-mono)', fontSize: '11px' }}>
-                  公式：{context.formulas[0][0] as string}
-                </span>
-              )}
+            {typeof context.formulas?.[0]?.[0] === 'string' && (context.formulas[0][0] as string).startsWith('=') && (
+              <span style={{ color: 'var(--accent)', fontFamily: 'var(--font-mono)', fontSize: '11px' }}>
+                公式：{context.formulas[0][0] as string}
+              </span>
+            )}
           </div>
         ) : (
           <div className="preview-grid-wrap">
@@ -488,9 +345,8 @@ export function ContextBar({
           ) : (
             (context.slidesOutline && context.slidesOutline.length > 0
               ? context.slidesOutline.map((s) => `P${s.index} ${s.title}`).join('  |  ')
-              : (context.shapes || [])
-                  .map((s) => `[#${s.index} ${s.name}] ${s.text.trim() || '（空）'}`)
-                  .join('\n')) || '当前幻灯片无文本框内容'
+              : (context.shapes || []).map((s) => `[#${s.index} ${s.name}] ${s.text.trim() || '（空）'}`).join('\n')) ||
+            '当前幻灯片无文本框内容'
           )}
         </div>
       )}

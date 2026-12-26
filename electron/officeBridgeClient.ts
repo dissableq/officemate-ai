@@ -3,6 +3,7 @@ import { ChildProcess, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { logger } from './logger';
 
 interface BridgeLaunchSpec {
   command: string;
@@ -16,6 +17,15 @@ export class OfficeBridgeClient {
   private token: string = crypto.randomBytes(16).toString('hex');
   private startPromise: Promise<void> | null = null;
   private lastStderr = '';
+
+  public getStatus(): { running: boolean; port: number | null; lastError: string } {
+    const running = Boolean(this.proc && this.port !== null && !this.proc.killed && this.proc.exitCode === null);
+    return {
+      running,
+      port: running ? this.port : null,
+      lastError: this.lastStderr,
+    };
+  }
 
   private resolveBridgeLaunch(token: string): BridgeLaunchSpec {
     const exeCandidates = [
@@ -56,7 +66,7 @@ export class OfficeBridgeClient {
   }
 
   public async ensureStarted(): Promise<void> {
-    if (this.proc && this.port !== null && !this.proc.killed) {
+    if (this.proc && this.port !== null && !this.proc.killed && this.proc.exitCode === null) {
       return;
     }
     if (this.startPromise) {
@@ -76,6 +86,7 @@ export class OfficeBridgeClient {
       const launch = this.resolveBridgeLaunch(this.token);
       this.port = null;
       this.lastStderr = '';
+      logger.info('bridge', `Spawning bridge: ${launch.command}`);
 
       const child = spawn(launch.command, launch.args, {
         cwd: launch.cwd,
@@ -89,7 +100,9 @@ export class OfficeBridgeClient {
       const timer = setTimeout(() => {
         if (!settled) {
           settled = true;
-          reject(new Error(`Office 桥接启动超时：${this.lastStderr || '无响应'}`));
+          const msg = `Office 桥接启动超时：${this.lastStderr || '无响应'}`;
+          logger.error('bridge', msg);
+          reject(new Error(msg));
         }
       }, 20000);
 
@@ -106,6 +119,7 @@ export class OfficeBridgeClient {
               this.port = parsed.port;
               settled = true;
               clearTimeout(timer);
+              logger.info('bridge', `Bridge ready on port ${parsed.port}`);
               resolve();
               return;
             }
@@ -120,6 +134,7 @@ export class OfficeBridgeClient {
       });
 
       child.on('exit', (code) => {
+        logger.warn('bridge', `Bridge exited with code=${code}`);
         this.proc = null;
         this.port = null;
         if (!settled) {
@@ -130,6 +145,7 @@ export class OfficeBridgeClient {
       });
 
       child.on('error', (err) => {
+        logger.error('bridge', `Bridge spawn error: ${err.message}`);
         if (!settled) {
           settled = true;
           clearTimeout(timer);
@@ -144,7 +160,6 @@ export class OfficeBridgeClient {
       throw new Error('Office 桥接端口未就绪。');
     }
     const url = `http://127.0.0.1:${this.port}${route}`;
-    // Full-document typesetting and large sheet operations can take longer than 25s
     const timeoutMs = route.startsWith('/api/actions/execute') || route.startsWith('/api/actions/undo')
       ? 120000
       : 20000;
@@ -169,10 +184,10 @@ export class OfficeBridgeClient {
       return await this.doFetch<T>(method, route, body);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      // Auto-recover once if the local bridge process exited or refused connection
       const isConnLost =
         !this.proc ||
         this.proc.killed ||
+        this.proc.exitCode !== null ||
         /ECONNREFUSED|ECONNRESET|fetch failed/i.test(msg);
       if (isConnLost && (method === 'GET' || route === '/api/actions/preview')) {
         this.stop();

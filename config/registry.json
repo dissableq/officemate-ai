@@ -1,0 +1,255 @@
+{
+  "schemaVersion": 1,
+  "updatedAt": "2026-12-26",
+  "releaseMirrors": [
+    { "label": "gh-proxy.org 公益加速", "prefix": "https://gh-proxy.org/" },
+    { "label": "EdgeOne 公益加速", "prefix": "https://edgeone.gh-proxy.com/" },
+    { "label": "gh-proxy 双栈节点", "prefix": "https://v6.gh-proxy.com/" },
+    { "label": "Geekertao 公益加速", "prefix": "https://ghfile.geekertao.top/" },
+    { "label": "gh-proxy.com 公益加速", "prefix": "https://gh-proxy.com/" },
+    { "label": "HK 公益加速", "prefix": "https://hk.gh-proxy.com/" },
+    { "label": "Wget.la 公益加速", "prefix": "https://wget.la/" },
+    { "label": "GHProxy VIP 公益", "prefix": "https://ghproxy.vip/" }
+  ],
+  "metadataMirrors": [
+    {
+      "label": "jsDelivr Fastly",
+      "urlTemplate": "https://fastly.jsdelivr.net/gh/dissableq/officemate-ai@main/{path}"
+    },
+    {
+      "label": "jsDelivr Gcore",
+      "urlTemplate": "https://gcore.jsdelivr.net/gh/dissableq/officemate-ai@main/{path}"
+    },
+    {
+      "label": "gh-proxy.org",
+      "urlTemplate": "https://gh-proxy.org/https://raw.githubusercontent.com/dissableq/officemate-ai/main/{path}"
+    },
+    {
+      "label": "edgeone.gh-proxy.com",
+      "urlTemplate": "https://edgeone.gh-proxy.com/https://raw.githubusercontent.com/dissableq/officemate-ai/main/{path}"
+    },
+    {
+      "label": "v6.gh-proxy.com",
+      "urlTemplate": "https://v6.gh-proxy.com/https://raw.githubusercontent.com/dissableq/officemate-ai/main/{path}"
+    },
+    {
+      "label": "ghfile.geekertao.top",
+      "urlTemplate": "https://ghfile.geekertao.top/https://raw.githubusercontent.com/dissableq/officemate-ai/main/{path}"
+    },
+    {
+      "label": "gh-proxy.com",
+      "urlTemplate": "https://gh-proxy.com/https://raw.githubusercontent.com/dissableq/officemate-ai/main/{path}"
+    }
+  ],
+  "defaultWebSelectors": {
+    "input": [
+      "textarea:not([disabled])",
+      "[contenteditable=\"true\"]"
+    ],
+    "sendButton": [
+      "button[type=\"submit\"]:not([disabled])",
+      "button[aria-label*=\"发送\"]:not([disabled])",
+      "button[aria-label*=\"Send\"]:not([disabled])",
+      "[data-testid*=\"send\"]:not([disabled])"
+    ],
+    "reply": [
+      ".ds-markdown",
+      "[data-testid*=\"message_text_content\"]",
+      "[class*=\"flow-markdown\"]",
+      "[class*=\"segment-content\"]",
+      "[class*=\"tongyi-markdown\"]",
+      "[class*=\"hyc-content-markdown\"]",
+      "[class*=\"markdown-body\"]",
+      "[class*=\"answer-content\"]",
+      "[class*=\"custom-html\"]",
+      "[class*=\"markdown\"]",
+      "[data-testid*=\"message\"]",
+      "[class*=\"assistant\"]",
+      "[class*=\"message-content\"]",
+      "article"
+    ]
+  },
+  "modelPresets": [
+    {
+      "key": "deepseek",
+      "name": "DeepSeek 官方 API",
+      "provider": "openai",
+      "baseUrl": "https://api.deepseek.com/v1",
+      "defaultModel": "deepseek-chat",
+      "hint": "填写 DeepSeek 开放平台 API Key，支持 deepseek-chat / deepseek-reasoner"
+    },
+    {
+      "key": "qwen",
+      "name": "通义千问 (阿里云百炼)",
+      "provider": "openai",
+      "baseUrl": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+      "defaultModel": "qwen-plus",
+      "hint": "使用阿里云百炼 DashScope API Key"
+    },
+    {
+      "key": "zhipu",
+      "name": "智谱 GLM",
+      "provider": "openai",
+      "baseUrl": "https://open.bigmodel.cn/api/paas/v4",
+      "defaultModel": "glm-4-plus",
+      "hint": "使用智谱开放平台 API Key"
+    },
+    {
+      "key": "doubao",
+      "name": "豆包 (火山方舟)",
+      "provider": "openai",
+      "baseUrl": "https://ark.cn-beijing.volces.com/api/v3",
+      "defaultModel": "doubao-1-5-pro-32k-250115",
+      "hint": "填写火山方舟 API Key，模型名填推理接入点 ID (ep-...) 或模型名"
+    },
+    {
+      "key": "kimi",
+      "name": "Moonshot Kimi",
+      "provider": "openai",
+      "baseUrl": "https://api.moonshot.cn/v1",
+      "defaultModel": "moonshot-v1-8k",
+      "hint": "使用 Moonshot 开放平台 API Key"
+    },
+    {
+      "key": "siliconflow",
+      "name": "硅基流动 SiliconFlow",
+      "provider": "openai",
+      "baseUrl": "https://api.siliconflow.cn/v1",
+      "defaultModel": "deepseek-ai/DeepSeek-V3",
+      "hint": "聚合多家开源免费/高性价比模型，支持一键拉取列表"
+    },
+    {
+      "key": "openai",
+      "name": "OpenAI",
+      "provider": "openai",
+      "baseUrl": "https://api.openai.com/v1",
+      "defaultModel": "gpt-4o",
+      "hint": "支持 OpenAI 官方及兼容中转地址"
+    },
+    {
+      "key": "gemini",
+      "name": "Google Gemini (OpenAI 兼容)",
+      "provider": "openai",
+      "baseUrl": "https://generativelanguage.googleapis.com/v1beta/openai",
+      "defaultModel": "gemini-2.5-flash",
+      "hint": "使用 Google AI Studio API Key"
+    },
+    {
+      "key": "anthropic",
+      "name": "Anthropic Claude",
+      "provider": "anthropic",
+      "baseUrl": "https://api.anthropic.com",
+      "defaultModel": "claude-sonnet-4-20250514",
+      "hint": "使用 Anthropic Claude API Key"
+    },
+    {
+      "key": "ollama",
+      "name": "本地 Ollama",
+      "provider": "openai",
+      "baseUrl": "http://127.0.0.1:11434/v1",
+      "defaultModel": "qwen2.5:7b",
+      "hint": "本地离线大模型，无需 API Key，可直接拉取本地已下载模型"
+    },
+    {
+      "key": "custom",
+      "name": "自定义 OpenAI 兼容端点",
+      "provider": "openai",
+      "baseUrl": "https://",
+      "defaultModel": "",
+      "hint": "任意兼容 /v1/chat/completions 与 /v1/models 的私有部署或中转接口"
+    }
+  ],
+  "webAiPresets": [
+    {
+      "key": "deepseek-web",
+      "name": "DeepSeek 网页版",
+      "url": "https://chat.deepseek.com",
+      "partition": "persist:webai-deepseek",
+      "badge": "推荐",
+      "hint": "内置网页直连反代，扫码/账号登录后免 API Key 直接联动操控文档",
+      "selectors": {
+        "input": ["#chat-input", "textarea"],
+        "sendButton": ["[role=\"button\"][aria-disabled=\"false\"]", "div[class*=\"send\"] button"],
+        "reply": [".ds-markdown", "[class*=\"markdown\"]"]
+      }
+    },
+    {
+      "key": "doubao-web",
+      "name": "豆包网页版",
+      "url": "https://www.doubao.com/chat/",
+      "partition": "persist:webai-doubao",
+      "badge": "热门",
+      "hint": "字节跳动豆包网页端，登录账号即可免费对话与生成表格/文案",
+      "selectors": {
+        "input": ["textarea[data-testid*=\"chat_input\"]", "textarea"],
+        "sendButton": ["button[data-testid*=\"send\"]:not([disabled])", "[id*=\"flow-end-msg-send\"]"],
+        "reply": ["[data-testid*=\"message_text_content\"]", "[class*=\"flow-markdown\"]"]
+      }
+    },
+    {
+      "key": "kimi-web",
+      "name": "Kimi 网页版",
+      "url": "https://kimi.moonshot.cn/",
+      "partition": "persist:webai-kimi",
+      "badge": "长文档",
+      "hint": "Moonshot Kimi 网页端，擅长整篇长 Word/PPT 分析与排版重构",
+      "selectors": {
+        "input": ["[contenteditable=\"true\"]", "textarea"],
+        "sendButton": ["button[class*=\"send\"]:not([disabled])", "[class*=\"sendButton\"]"],
+        "reply": ["[class*=\"segment-content\"]", "[class*=\"markdown-body\"]"]
+      }
+    },
+    {
+      "key": "qwen-web",
+      "name": "通义千问网页版",
+      "url": "https://tongyi.aliyun.com/qianwen/",
+      "partition": "persist:webai-qwen",
+      "badge": "办公强项",
+      "hint": "阿里云通义千问网页端，中文办公文档与表格理解表现稳定",
+      "selectors": {
+        "input": ["textarea", "[contenteditable=\"true\"]"],
+        "sendButton": ["button[class*=\"submit\"]:not([disabled])", "[class*=\"operateBtn\"]"],
+        "reply": ["[class*=\"tongyi-markdown\"]", "[class*=\"markdown-body\"]"]
+      }
+    },
+    {
+      "key": "yuanbao-web",
+      "name": "腾讯元宝",
+      "url": "https://yuanbao.tencent.com/chat/",
+      "partition": "persist:webai-yuanbao",
+      "badge": "免 Key",
+      "hint": "支持微信/QQ 扫码登录，内置混元与 DeepSeek 满血版能力",
+      "selectors": {
+        "input": ["[contenteditable=\"true\"]", "textarea"],
+        "sendButton": ["[class*=\"send-btn\"]", "button[aria-label*=\"发送\"]"],
+        "reply": ["[class*=\"hyc-content-markdown\"]", "[class*=\"markdown\"]"]
+      }
+    },
+    {
+      "key": "chatglm-web",
+      "name": "智谱清言",
+      "url": "https://chatglm.cn/main/alltoolsdetail",
+      "partition": "persist:webai-chatglm",
+      "badge": "免 Key",
+      "hint": "智谱清言网页端，支持文档总结、数据分析与方案撰写",
+      "selectors": {
+        "input": ["textarea[class*=\"scroll-display-none\"]", "textarea"],
+        "sendButton": ["[class*=\"enter-icon\"]", "button[type=\"submit\"]"],
+        "reply": ["[class*=\"markdown-body\"]", "[class*=\"answer-content\"]"]
+      }
+    },
+    {
+      "key": "yiyan-web",
+      "name": "文心一言",
+      "url": "https://yiyan.baidu.com/",
+      "partition": "persist:webai-yiyan",
+      "badge": "免 Key",
+      "hint": "百度文心一言网页端，登录后可直接联动 Office 写作与润色",
+      "selectors": {
+        "input": ["textarea", "[contenteditable=\"true\"]"],
+        "sendButton": ["[class*=\"sendBtn\"]", "button[aria-label*=\"发送\"]"],
+        "reply": ["[class*=\"custom-html\"]", "[class*=\"markdown\"]"]
+      }
+    }
+  ]
+}

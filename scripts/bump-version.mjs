@@ -45,7 +45,19 @@ if (ref.startsWith('refs/tags/v')) {
     nextTuple = pkgVer;
   } else {
     const base = compareSemver(pkgVer, maxTagVer) >= 0 ? pkgVer : maxTagVer;
-    nextTuple = [base[0], base[1], base[2] + 1];
+    let headMsg = '';
+    try {
+      headMsg = execSync('git log -1 --pretty=%B', { encoding: 'utf8' });
+    } catch {
+      headMsg = '';
+    }
+    if (/\[major\]/i.test(headMsg)) {
+      nextTuple = [base[0] + 1, 0, 0];
+    } else if (/\[minor\]/i.test(headMsg)) {
+      nextTuple = [base[0], base[1] + 1, 0];
+    } else {
+      nextTuple = [base[0], base[1], base[2] + 1];
+    }
   }
 
   version = nextTuple.join('.');

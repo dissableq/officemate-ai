@@ -9,24 +9,26 @@
 
 ---
 
-## 核心特性
+## 核心特性（v0.3.0）
 
 1. **纯净主界面 · 按需接入与严格门控**
    - 首次启动零第三方预置干扰：未在设置中登录网页 AI 账号或配置可用 API Key 时，主界面不展示任何第三方供应商选项，仅引导前往「账号与设置」添加。
    - 只有已登录绑定的网页反代账号，或已填写有效 API Key（含本地 Ollama）的模型，才会在主界面顶部和切换列表中出现。
 2. **内置 7 大国内常用网页 AI 反代（免 API Key，登录即用）**
    - 设置页内置 **DeepSeek 网页版、豆包、Kimi、通义千问、腾讯元宝、智谱清言、文心一言** 以及自定义网页反代入口。
-   - 点击 **「登录并添加」** 弹出独立登录窗口（独立 `persist:` 会话分区，自动模拟标准 Chrome UA），完成扫码/账号登录后关闭窗口即自动启用；支持随时一键重登或移除账号并清空会话。
-3. **文件主体全面操控 + 专业一键排版（不再局限于选定单元格）**
+   - `<webview>` **按需懒加载**、内置加载进度条与失败重试页、顶部联动工具栏可一键折叠；站点输入框/发送/回复 DOM 选择器支持通过仓库 `config/registry.json` **远程热更新**，网站改版无需重装客户端。
+3. **文件主体全面操控 + 专业一键排版 + 更可靠的原子撤销**
    - 支持 **「整个文档主体」** 与 **「仅当前选区」** 双范围一键切换，默认覆盖整表/整文/全套 PPT。
-   - **Excel**：除选区读写、动态公式、清洗去重、排序、条件高亮与原生图表外，新增 **整表一键商务排版 (`excel.format_sheet`)**、**打印页面设置 (`excel.page_setup`)**、冻结窗格、合并单元格、行列宽高调整、自动筛选、工作表管理（重命名/复制/删除/切换）及全表查找替换。
-   - **Word**：自动读取文档大纲与全文预览，支持 **整篇文档主体重写 (`word.replace_document`)**、按段精准修改、**一键智能排版 (`word.auto_typeset`，内置商务/学术/公文/极简 4 套预设)**、页面与页眉页脚页码设置、全文查找替换、分页符与 **全文表格统一美化 (`word.format_tables`)**。
-   - **PowerPoint**：自动读取全套幻灯片大纲与版式信息，支持 **全套 PPT 一键统一主题排版 (`ppt.auto_typeset`，内置商务蓝/极简浅色/深色高管/暖色杂志 4 套主题)**、单页/全套字体背景美化、删除/复制/重排幻灯片、新增文本框、插入美化表格及全套查找替换。
-4. **默认「预览确认」+ 一键撤销 + 高容错指令解析**
-   - 默认弹出变更预览清单供逐项勾选，也可一键切换「全自动写入」；支持工作台内精准撤销。
-   - 内置高容错指令解析器，支持围栏代码块、尾逗号容错 JSON、无围栏嵌入 JSON、公式行以及 Excel / Word / PPT 全三端 Markdown 表格自动识别。
-5. **自定义多模型流式直连**
-   - 支持 OpenAI 兼容协议、Anthropic Claude 原生协议（含 Thinking 思考流）、DeepSeek / 豆包 / Kimi / 通义千问 / 智谱 / 硅基流动 / 本地 Ollama 等预设，一键拉取模型列表与连通性测试，API Key 通过 Windows DPAPI 加密存储。
+   - **Excel**：支持多套整表排版预设（`business` / `minimal` / `financial` / `dark_exec`）、打印页面设置、冻结窗格、合并单元格、工作表管理、全表查找替换、公式报错诊断、数据透视表与跨表批量公式匹配（`XLOOKUP` 不可用时自动回退 `INDEX/MATCH`）；精确快照覆盖字体、字号、对齐、边框与样式。
+   - **Word**：自动读取文档大纲与全文预览（内置变更签名缓存大幅降低高频轮询卡顿），支持 `UndoRecord` 单步原子撤销整批排版/替换，修复选区替换范围控制（`wdFindStop`）与中间插表精准撤销。
+   - **PowerPoint**：支持全套主题排版（`StartNewUndoEntry` 单步原生撤销）、大纲缓存、单页/全套美化、页面增删改序、文本框/表格插入及全套查找替换。
+4. **更清爽的工作台界面与多会话体验**
+   - 窄栏顶部标题栏精简为常驻高频按钮 + **「窗口布局与主题」弹出菜单**；支持一键折叠「免 AI 直出」条释放更多操作空间。
+   - **多会话聊天管理**（自动兼容迁移旧版历史）、支持重新生成与编辑重发；诊断类长结果支持弹窗完整展示并一键复制。
+   - 设置页拆分为 **「网页 AI」/「API 模型」/「工作台偏好」/「更新与诊断」** 四个子页，支持配置脱敏导入导出、桥接/快捷键状态监控与本地滚动日志。
+   - 全面统一语义化 CSS 变量，彻底清除深色模式残留浅色硬编码。
+5. **应用内一键下载、SHA256 校验与安装升级**
+   - 智能检测系统代理与直连速度，国内网络自动切换公益加速节点；基于 `latest.json` 与 `SHA256SUMS.txt` 在应用内流式下载、实时显示进度与网速、失败自动切换备用镜像、校验 SHA256 通过后一键安装并重启。
 
 ---
 
@@ -38,22 +40,27 @@
 2. 双击安装向导完成安装（自动创建「智伴办公」桌面快捷方式与开始菜单入口，免装 Python 与 Node.js）。
 3. 打开「智伴办公」→ 进入 **「账号与设置」** 登录任意内置国内网页反代账号（或填写你的 API Key）→ 打开任意 Excel / Word / PowerPoint 文件即可开始全文操控与智能排版。
 
-### 方式二：从源码开发与打包
+### 方式二：从源码开发、测试与打包
 
-环境要求：Windows 10/11、Node.js >= 20、Python >= 3.11（含 `uv`）、Microsoft Office（支持 COM 自动化）。
+环境要求：Windows 10/11（离线测试与前端构建亦可在 Linux/macOS 运行）、Node.js >= 20、Python >= 3.11（含 `uv`）、Microsoft Office（支持 COM 自动化）。
 
 ```powershell
 # 1. 安装前端与 Electron 依赖
 npm install
 
-# 2. 初始化 Python Office COM 桥接虚拟环境
+# 2. 运行类型检查、前端/主进程单元测试与 Python 离线单测
+npm run typecheck
+npm test
+python -m unittest discover -s python-bridge/tests -p "test_offline_*.py" -v
+
+# 3. 初始化 Python Office COM 桥接虚拟环境（Windows）
 uv venv python-bridge\.venv --python 3.11
 uv pip install --python python-bridge\.venv\Scripts\python.exe pywin32 pillow pyinstaller pytest
 
-# 3. 编译并直接启动开发版（或双击 start.bat）
+# 4. 编译并启动开发版（或双击 start.bat）
 npm run dev
 
-# 4. 封装独立 Office 桥接程序并生成 Windows 安装包 (release/OfficeMate-AI-Setup-*.exe)
+# 5. 封装独立 Office 桥接程序并生成 Windows 安装包 (release/OfficeMate-AI-Setup-*.exe)
 npm run dist:win
 ```
 
@@ -63,13 +70,15 @@ npm run dist:win
 
 ```text
 officemate-ai/
-├── electron/               # Electron 主进程、本地加密配置、多模型客户端、网页反代会话与桥接管理
-├── python-bridge/          # 基于 pywin32 的本地 Office COM 全文操控与排版引擎
-├── src/                    # React 19 + TypeScript 桌面工作台前端界面
-├── scripts/                # 图标生成、解析器校验与 PyInstaller 桥接封装脚本
+├── config/                 # 远程热更新配置清单 (registry.json) 与最新版本清单 (latest.json)
+├── electron/               # 模块化 Electron 主进程（窗口/托盘/轮询/IPC/日志/热配置/更新下载器）
+├── python-bridge/          # 基于 Action Registry 的 Office COM 桥接引擎（含 actions/ 子模块与离线单测）
+├── src/                    # React 19 + TypeScript 工作台界面（拆分 styles/ 与 settings/ 子页）
+├── scripts/                # 图标生成、解析器校验、发布清单生成与 PyInstaller 打包脚本
+├── tests/                  # Node.js 内置测试运行器的前端/工具/更新模块单元测试
 ├── build/                  # 应用主图标资产 (icon.ico / icon.png)
 ├── docs/                   # 文档配图
-└── .github/workflows/      # GitHub Actions Windows 安装包自动构建与发布流水线
+└── .github/workflows/      # CI 快速校验流水线与 Windows 自动构建发布流水线
 ```
 
 ---

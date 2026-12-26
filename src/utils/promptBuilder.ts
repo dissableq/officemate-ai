@@ -84,7 +84,13 @@ export function serializeOfficeContext(
     if (scope === 'document' && ctx.sheetPreviewValues && ctx.sheetPreviewValues.length > 0) {
       parts.push(
         `- 整张工作表主体预览（${ctx.usedRangeAddress} 前 ${ctx.sheetPreviewValues.length} 行）：\n` +
-          formatMatrixPreview(ctx.sheetPreviewValues, null, 1, 1, 25)
+          formatMatrixPreview(
+            ctx.sheetPreviewValues,
+            null,
+            ctx.usedStartRow || 1,
+            ctx.usedStartCol || 1,
+            25
+          )
       );
     }
     return parts.join('\n');

@@ -80,6 +80,8 @@ export interface OfficeContext {
   selectionAddress?: string;
   effectiveAddress?: string;
   usedRangeAddress?: string;
+  usedStartRow?: number;
+  usedStartCol?: number;
   usedRowCount?: number;
   usedColCount?: number;
   sheetPreviewValues?: unknown[][] | null;
@@ -184,6 +186,8 @@ export interface ModelProfile {
   apiKey: string;
   model: string;
   temperature?: number;
+  maxTokens?: number;
+  customHeaders?: Record<string, string>;
 }
 
 export interface ModelPresetTemplate {
@@ -193,6 +197,12 @@ export interface ModelPresetTemplate {
   baseUrl: string;
   defaultModel: string;
   hint: string;
+}
+
+export interface WebAiSelectors {
+  input: string[];
+  sendButton: string[];
+  reply: string[];
 }
 
 export interface WebAiSite {
@@ -213,6 +223,34 @@ export interface WebAiPresetTemplate {
   partition: string;
   hint: string;
   badge?: string;
+  selectors?: Partial<WebAiSelectors>;
+}
+
+export interface RegistryMirrorEntry {
+  label: string;
+  prefix: string;
+}
+
+export interface RegistryMetadataMirrorEntry {
+  label: string;
+  urlTemplate: string;
+}
+
+export interface RemoteRegistryConfig {
+  schemaVersion: number;
+  updatedAt: string;
+  releaseMirrors: RegistryMirrorEntry[];
+  metadataMirrors: RegistryMetadataMirrorEntry[];
+  defaultWebSelectors: WebAiSelectors;
+  modelPresets: ModelPresetTemplate[];
+  webAiPresets: WebAiPresetTemplate[];
+}
+
+export interface RegistrySnapshot {
+  registry: RemoteRegistryConfig;
+  source: 'builtin' | 'cache' | 'remote';
+  lastRefreshedAt?: string;
+  lastError?: string;
 }
 
 export interface WorkbenchPreferences {
@@ -231,6 +269,9 @@ export interface WorkbenchPreferences {
   updateNetworkMode?: UpdateNetworkMode;
   customUpdateMirror?: string;
   autoCheckUpdate?: boolean;
+  webAutoSend?: boolean;
+  webZoomFactor?: number;
+  compactContextBar?: boolean;
 }
 
 export interface UpdateCheckResult {
@@ -241,12 +282,59 @@ export interface UpdateCheckResult {
   releaseUrl?: string;
   downloadUrl?: string;
   releaseNotes?: string;
+  fileName?: string;
+  fileSize?: number;
+  sha256?: string;
   networkEnv?: 'direct' | 'system_proxy' | 'china_mirror';
   networkSummary?: string;
   usedMirror?: string;
   latencyMs?: number;
   downloadCandidates?: UpdateMirrorOption[];
   error?: string;
+}
+
+export interface UpdateDownloadProgress {
+  downloadId: string;
+  status: 'starting' | 'downloading' | 'verifying' | 'ready' | 'error' | 'cancelled';
+  percent: number;
+  receivedBytes: number;
+  totalBytes: number;
+  bytesPerSec: number;
+  activeMirror?: string;
+  filePath?: string;
+  sha256Verified?: boolean;
+  error?: string;
+}
+
+export interface HotkeyStatus {
+  shortcut: string;
+  registered: boolean;
+  error?: string;
+}
+
+export interface DiagnosticsInfo {
+  appVersion: string;
+  electronVersion: string;
+  nodeVersion: string;
+  platform: string;
+  arch: string;
+  userDataPath: string;
+  logFilePath: string;
+  bridge: {
+    running: boolean;
+    port: number | null;
+    lastError: string;
+  };
+  hotkey: HotkeyStatus;
+  registry: {
+    source: 'builtin' | 'cache' | 'remote';
+    updatedAt: string;
+    lastRefreshedAt?: string;
+    mirrorCount: number;
+    webPresetCount: number;
+    modelPresetCount: number;
+  };
+  recentLogs: string[];
 }
 
 export interface WindowUiState {
@@ -258,6 +346,7 @@ export interface WindowUiState {
 }
 
 export interface WorkbenchConfig {
+  configVersion?: number;
   modelProfiles: ModelProfile[];
   activeModelId: string;
   webAiSites: WebAiSite[];
@@ -275,6 +364,15 @@ export interface ChatMessage {
   actionStatus?: 'pending' | 'applied' | 'failed' | 'undone';
   actionResults?: ActionExecuteItemResult[];
   error?: string;
+}
+
+export interface ChatSession {
+  id: string;
+  title: string;
+  docKey?: string;
+  docLabel?: string;
+  updatedAt: number;
+  messages: ChatMessage[];
 }
 
 export interface ChatStreamPayload {
@@ -300,7 +398,7 @@ export interface WorkbenchAPI {
   onConfigUpdated: (cb: (cfg: WorkbenchConfig) => void) => () => void;
 
   // Office bridge
-  getOfficeContext: (app?: string, hwnd?: number | null) => Promise<OfficeContext>;
+  getOfficeContext: (app?: string, hwnd?: number | null, forceFull?: boolean) => Promise<OfficeContext>;
   setTargetApp: (app: string) => Promise<void>;
   setTargetWindow: (app: string, hwnd?: number | null) => Promise<void>;
   previewActions: (actions: OfficeAction[]) => Promise<{ ok: boolean; count: number; items: ActionPreviewItem[]; undoAvailable: number }>;
@@ -309,19 +407,24 @@ export interface WorkbenchAPI {
   openDemoExcel: () => Promise<{ ok: boolean; workbookName?: string; error?: string }>;
   onContextUpdate: (cb: (ctx: OfficeContext) => void) => () => void;
 
-  // Config & presets
+  // Config, registry & backup
   getConfig: () => Promise<WorkbenchConfig>;
   saveConfig: (config: WorkbenchConfig) => Promise<WorkbenchConfig>;
   getModelPresets: () => Promise<ModelPresetTemplate[]>;
   getWebAiPresets: () => Promise<WebAiPresetTemplate[]>;
+  getRegistry: () => Promise<RegistrySnapshot>;
+  refreshRegistry: (override?: { mode?: UpdateNetworkMode; customMirror?: string }) => Promise<RegistrySnapshot>;
+  exportConfigJson: (includeSecrets?: boolean) => Promise<{ ok: boolean; json?: string; error?: string }>;
+  importConfigJson: (rawJson: string) => Promise<{ ok: boolean; config?: WorkbenchConfig; error?: string }>;
 
   // Web AI reverse-proxy session helpers
   openWebAiLoginWindow: (args: {
     name: string;
     url: string;
     partition: string;
-  }) => Promise<{ ok: boolean; loggedIn: boolean; cookieCount: number }>;
+  }) => Promise<{ ok: boolean; loggedIn: boolean; cookieCount: number; newCookiesCount: number }>;
   clearWebAiSession: (partition: string) => Promise<{ ok: boolean }>;
+  clearWebAiCache: (partition: string) => Promise<{ ok: boolean }>;
 
   // LLM operations
   fetchModels: (profile: ModelProfile) => Promise<{ ok: boolean; models: string[]; error?: string }>;
@@ -334,12 +437,27 @@ export interface WorkbenchAPI {
   abortChatStream: (requestId: string) => Promise<void>;
   onChatStreamChunk: (cb: (payload: ChatStreamPayload) => void) => () => void;
 
-  // Utilities
+  // Utilities & diagnostics
   readClipboardText: () => Promise<string>;
   writeClipboardText: (text: string) => Promise<void>;
   openExternalUrl: (url: string) => Promise<void>;
   getAppVersion: () => Promise<string>;
+  getDiagnostics: () => Promise<DiagnosticsInfo>;
+  openDataDir: (sub?: 'logs' | 'root') => Promise<{ ok: boolean }>;
+
+  // Updates
   checkForUpdates: (override?: { mode?: UpdateNetworkMode; customMirror?: string }) => Promise<UpdateCheckResult>;
+  startUpdateDownload: (args: {
+    downloadId: string;
+    candidates: UpdateMirrorOption[];
+    fallbackUrl?: string;
+    fileName?: string;
+    expectedSha256?: string;
+    expectedSize?: number;
+  }) => Promise<{ ok: boolean; filePath?: string; sha256Verified?: boolean; error?: string }>;
+  cancelUpdateDownload: (downloadId: string) => Promise<void>;
+  installDownloadedUpdate: (filePath: string) => Promise<{ ok: boolean; error?: string }>;
+  onUpdateDownloadProgress: (cb: (progress: UpdateDownloadProgress) => void) => () => void;
 }
 
 declare global {

@@ -3,25 +3,47 @@ from __future__ import annotations
 import argparse
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
-import sys
 from typing import Any, Optional
 from urllib.parse import parse_qs, urlparse
-import pythoncom
 
-from action_executor import get_undo_count, preview_actions, execute_actions, undo_last_batch
-from com_attach import attach_excel_by_hwnd, attach_ppt_by_hwnd, attach_word_by_hwnd
-from excel_ops import (
-    OfficeBridgeError,
-    get_excel_context,
-    open_demo_excel_workbook,
-    set_preferred_excel_hwnd,
+try:
+    import pythoncom  # type: ignore
+except ImportError:  # pragma: no cover - non-Windows offline tests
+    pythoncom = None  # type: ignore
+
+from action_executor import (
+    execute_actions,
+    get_undo_count,
+    list_action_catalog,
+    preview_actions,
+    undo_last_batch,
 )
-from office_detector import arrange_office_window, get_active_office_state
+from com_utils import OfficeBridgeError
+from excel_ops import get_excel_context, open_demo_excel_workbook, set_preferred_excel_hwnd
 from ppt_ops import get_ppt_context, set_preferred_ppt_hwnd
 from word_ops import get_word_context, set_preferred_word_hwnd
 
+try:
+    from com_attach import attach_excel_by_hwnd, attach_ppt_by_hwnd, attach_word_by_hwnd
+    from office_detector import arrange_office_window, get_active_office_state
+except ImportError:  # pragma: no cover - non-Windows offline tests
+    def attach_excel_by_hwnd(_hwnd: Optional[int] = None) -> Any:
+        return None
 
-def _read_context(target_app: str, target_hwnd: Optional[int] = None) -> dict[str, Any]:
+    def attach_word_by_hwnd(_hwnd: Optional[int] = None) -> Any:
+        return None
+
+    def attach_ppt_by_hwnd(_hwnd: Optional[int] = None) -> Any:
+        return None
+
+    def arrange_office_window(_hwnd: int, _left: int, _top: int, _width: int, _height: int) -> dict[str, Any]:
+        return {"ok": False, "error": "Window arrangement is only supported on Windows."}
+
+    def get_active_office_state() -> dict[str, Any]:
+        return {"activeWindow": None, "openApps": [], "windows": [], "windowByApp": {}}
+
+
+def _read_context(target_app: str, target_hwnd: Optional[int] = None, force_full: bool = False) -> dict[str, Any]:
     win_state = get_active_office_state()
     open_apps: list[str] = win_state.get("openApps") or []
     active_win = win_state.get("activeWindow")
@@ -56,7 +78,6 @@ def _read_context(target_app: str, target_hwnd: Optional[int] = None) -> dict[st
         elif open_apps:
             chosen = open_apps[0]
         else:
-            # Fallback COM probe in case a window was briefly transitioning or non-standard
             xl = attach_excel_by_hwnd()
             if xl is not None and getattr(xl, "ActiveWorkbook", None) is not None:
                 chosen = "excel"
@@ -91,13 +112,13 @@ def _read_context(target_app: str, target_hwnd: Optional[int] = None) -> dict[st
     try:
         if chosen == "excel":
             set_preferred_excel_hwnd(chosen_hwnd)
-            ctx = get_excel_context()
+            ctx = get_excel_context(force_full=force_full)
         elif chosen == "word":
             set_preferred_word_hwnd(chosen_hwnd)
-            ctx = get_word_context()
+            ctx = get_word_context(force_full=force_full)
         elif chosen == "ppt":
             set_preferred_ppt_hwnd(chosen_hwnd)
-            ctx = get_ppt_context()
+            ctx = get_ppt_context(force_full=force_full)
         else:
             ctx = {"app": chosen, "connected": False, "reason": f"未知应用: {chosen}"}
         context.update(ctx)
@@ -128,7 +149,6 @@ class BridgeHandler(BaseHTTPRequestHandler):
     server: BridgeHTTPServer
 
     def log_message(self, format: str, *args: Any) -> None:
-        # Keep stdout clean for Electron ready handshake and avoid pipe stalls
         return
 
     def _send_json(self, status: int, payload: Any) -> None:
@@ -140,7 +160,6 @@ class BridgeHandler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(raw)
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
-            # Electron 轮询取消或窗口关闭时静默忽略断连，避免污染 stderr
             return
 
     def _authorized(self) -> bool:
@@ -173,6 +192,10 @@ class BridgeHandler(BaseHTTPRequestHandler):
         if not self._authorized():
             return
 
+        if parsed.path == "/api/actions/catalog":
+            self._send_json(200, list_action_catalog())
+            return
+
         if parsed.path == "/api/window":
             qs = parse_qs(parsed.query)
             hwnd_raw = (qs.get("hwnd") or [""])[0].strip()
@@ -190,8 +213,9 @@ class BridgeHandler(BaseHTTPRequestHandler):
             qs = parse_qs(parsed.query)
             app_param = (qs.get("app") or ["auto"])[0]
             hwnd_raw = (qs.get("hwnd") or [""])[0].strip()
+            full_raw = (qs.get("full") or ["0"])[0].strip()
             target_hwnd = int(hwnd_raw) if hwnd_raw.isdigit() else None
-            self._send_json(200, _read_context(app_param, target_hwnd))
+            self._send_json(200, _read_context(app_param, target_hwnd, force_full=full_raw == "1"))
             return
 
         self._send_json(404, {"ok": False, "error": f"Not found: {parsed.path}"})
@@ -209,13 +233,11 @@ class BridgeHandler(BaseHTTPRequestHandler):
 
         try:
             if parsed.path == "/api/actions/preview":
-                actions = body.get("actions") or []
-                self._send_json(200, preview_actions(actions))
+                self._send_json(200, preview_actions(body.get("actions") or []))
                 return
 
             if parsed.path == "/api/actions/execute":
-                actions = body.get("actions") or []
-                self._send_json(200, execute_actions(actions))
+                self._send_json(200, execute_actions(body.get("actions") or []))
                 return
 
             if parsed.path == "/api/actions/undo":
@@ -252,8 +274,8 @@ def main() -> None:
     parser.add_argument("--token", type=str, default="", help="Shared auth token")
     args = parser.parse_args()
 
-    # Single-threaded STA COM initialization on the server main thread
-    pythoncom.CoInitialize()
+    if pythoncom is not None:
+        pythoncom.CoInitialize()
     server: BridgeHTTPServer | None = None
     try:
         server = BridgeHTTPServer(("127.0.0.1", args.port), BridgeHandler, args.token)
@@ -265,7 +287,8 @@ def main() -> None:
     finally:
         if server is not None:
             server.server_close()
-        pythoncom.CoUninitialize()
+        if pythoncom is not None:
+            pythoncom.CoUninitialize()
 
 
 if __name__ == "__main__":

@@ -8,9 +8,27 @@ function cleanAnthropicBaseUrl(rawUrl: string): string {
   return cleanBaseUrl(rawUrl).replace(/\/v1$/i, '');
 }
 
-function isFixedTempReasoningModel(model: string): boolean {
+export function isFixedTempReasoningModel(model: string): boolean {
   const m = (model || '').trim().toLowerCase();
-  return /^(o1|o3|o4)([-._]|$)/.test(m) || m.includes('/o1') || m.includes('/o3') || m.includes('/o4');
+  return (
+    /^(o1|o3|o4|gpt-5)([-._]|$)/.test(m) ||
+    m.includes('/o1') ||
+    m.includes('/o3') ||
+    m.includes('/o4') ||
+    m.includes('/gpt-5') ||
+    m.includes('deepseek-reasoner')
+  );
+}
+
+function mergeCustomHeaders(base: Record<string, string>, custom?: Record<string, string>): Record<string, string> {
+  if (!custom || typeof custom !== 'object') return base;
+  const merged = { ...base };
+  for (const [k, v] of Object.entries(custom)) {
+    if (k.trim() && typeof v === 'string') {
+      merged[k.trim()] = v;
+    }
+  }
+  return merged;
 }
 
 function buildEndpointCandidates(baseUrl: string, suffix: string): string[] {
@@ -50,8 +68,8 @@ function formatHttpError(status: number, bodyText: string): string {
 
 const ANTHROPIC_DEFAULT_MODELS = [
   'claude-sonnet-4-20250514',
+  'claude-opus-4-20250514',
   'claude-3-7-sonnet-latest',
-  'claude-3-5-sonnet-20241022',
   'claude-3-5-haiku-latest',
 ];
 
@@ -66,10 +84,13 @@ export async function fetchModels(profile: ModelProfile): Promise<{ ok: boolean;
     try {
       const resp = await fetch(url, {
         method: 'GET',
-        headers: {
-          'x-api-key': profile.apiKey || '',
-          'anthropic-version': '2023-06-01',
-        },
+        headers: mergeCustomHeaders(
+          {
+            'x-api-key': profile.apiKey || '',
+            'anthropic-version': '2023-06-01',
+          },
+          profile.customHeaders
+        ),
         signal: AbortSignal.timeout(12000),
       });
       if (resp.ok) {
@@ -78,24 +99,33 @@ export async function fetchModels(profile: ModelProfile): Promise<{ ok: boolean;
         if (ids.length > 0) {
           return { ok: true, models: ids };
         }
+        return { ok: true, models: ANTHROPIC_DEFAULT_MODELS };
       }
-    } catch {
-      // Fallback to curated Anthropic list when /v1/models is unavailable on relay endpoints
+      // Only fall back to curated list when relay endpoint does not expose /v1/models
+      if (resp.status === 404 || resp.status === 405 || resp.status === 501) {
+        return { ok: true, models: ANTHROPIC_DEFAULT_MODELS };
+      }
+      return { ok: false, models: [], error: formatHttpError(resp.status, await resp.text()) };
+    } catch (err) {
+      return {
+        ok: false,
+        models: [],
+        error: `拉取 Anthropic 模型列表失败：${err instanceof Error ? err.message : String(err)}`,
+      };
     }
-    return { ok: true, models: ANTHROPIC_DEFAULT_MODELS };
   }
 
   const candidates = buildEndpointCandidates(baseUrl, '/models');
   let lastError = '未能从服务器获取模型列表。';
   for (const url of candidates) {
     try {
-      const headers: Record<string, string> = {};
+      const baseHeaders: Record<string, string> = {};
       if (profile.apiKey) {
-        headers.Authorization = `Bearer ${profile.apiKey}`;
+        baseHeaders.Authorization = `Bearer ${profile.apiKey}`;
       }
       const resp = await fetch(url, {
         method: 'GET',
-        headers,
+        headers: mergeCustomHeaders(baseHeaders, profile.customHeaders),
         signal: AbortSignal.timeout(15000),
       });
       if (!resp.ok) {
@@ -138,11 +168,14 @@ export async function testModelConnection(
     if (profile.provider === 'anthropic') {
       const resp = await fetch(`${cleanAnthropicBaseUrl(baseUrl)}/v1/messages`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-api-key': profile.apiKey || '',
-          'anthropic-version': '2023-06-01',
-        },
+        headers: mergeCustomHeaders(
+          {
+            'Content-Type': 'application/json',
+            'x-api-key': profile.apiKey || '',
+            'anthropic-version': '2023-06-01',
+          },
+          profile.customHeaders
+        ),
         body: JSON.stringify({
           model: profile.model.trim(),
           max_tokens: 16,
@@ -154,8 +187,7 @@ export async function testModelConnection(
         return { ok: false, error: formatHttpError(resp.status, await resp.text()) };
       }
       const data = (await resp.json()) as { content?: Array<{ text?: string }> };
-      const reply = data.content?.[0]?.text || 'OK';
-      return { ok: true, latencyMs: Date.now() - started, reply };
+      return { ok: true, latencyMs: Date.now() - started, reply: data.content?.[0]?.text || 'OK' };
     }
 
     const candidates = buildEndpointCandidates(baseUrl, '/chat/completions');
@@ -163,9 +195,9 @@ export async function testModelConnection(
     const fixedTemp = isFixedTempReasoningModel(modelName);
     let lastErr = '连接失败';
     for (const url of candidates) {
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      const baseHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
       if (profile.apiKey) {
-        headers.Authorization = `Bearer ${profile.apiKey}`;
+        baseHeaders.Authorization = `Bearer ${profile.apiKey}`;
       }
       const payload: Record<string, unknown> = {
         model: modelName,
@@ -179,7 +211,7 @@ export async function testModelConnection(
       }
       const resp = await fetch(url, {
         method: 'POST',
-        headers,
+        headers: mergeCustomHeaders(baseHeaders, profile.customHeaders),
         body: JSON.stringify(payload),
         signal: AbortSignal.timeout(20000),
       });
@@ -188,11 +220,8 @@ export async function testModelConnection(
         if (resp.status === 404) continue;
         return { ok: false, error: lastErr };
       }
-      const data = (await resp.json()) as {
-        choices?: Array<{ message?: { content?: string } }>;
-      };
-      const reply = data.choices?.[0]?.message?.content || 'OK';
-      return { ok: true, latencyMs: Date.now() - started, reply };
+      const data = (await resp.json()) as { choices?: Array<{ message?: { content?: string } }> };
+      return { ok: true, latencyMs: Date.now() - started, reply: data.choices?.[0]?.message?.content || 'OK' };
     }
     return { ok: false, error: lastErr };
   } catch (err) {
@@ -214,6 +243,11 @@ export async function streamChatCompletion(
     throw new Error('模型名称为空，请前往设置页填写或拉取模型列表。');
   }
 
+  const maxTokens =
+    typeof profile.maxTokens === 'number' && profile.maxTokens >= 64
+      ? Math.round(profile.maxTokens)
+      : undefined;
+
   if (profile.provider === 'anthropic') {
     const systemParts = messages.filter((m) => m.role === 'system').map((m) => m.content);
     const chatMessages = messages
@@ -222,14 +256,17 @@ export async function streamChatCompletion(
 
     const resp = await fetch(`${cleanAnthropicBaseUrl(baseUrl)}/v1/messages`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-api-key': profile.apiKey || '',
-        'anthropic-version': '2023-06-01',
-      },
+      headers: mergeCustomHeaders(
+        {
+          'Content-Type': 'application/json',
+          'x-api-key': profile.apiKey || '',
+          'anthropic-version': '2023-06-01',
+        },
+        profile.customHeaders
+      ),
       body: JSON.stringify({
         model: profile.model.trim(),
-        max_tokens: 4096,
+        max_tokens: maxTokens || 8192,
         temperature: profile.temperature ?? 0.2,
         system: systemParts.join('\n\n'),
         messages: chatMessages,
@@ -251,19 +288,14 @@ export async function streamChatCompletion(
       try {
         evt = JSON.parse(dataStr) as typeof evt;
       } catch {
-        // ignore partial keepalive frames
         return;
       }
       if (evt.type === 'error' || evt.error?.message) {
         throw new Error(evt.error?.message || '模型流式响应发生错误。');
       }
       if (evt.type === 'content_block_delta') {
-        if (evt.delta?.thinking) {
-          onChunk(undefined, evt.delta.thinking);
-        }
-        if (evt.delta?.text) {
-          onChunk(evt.delta.text, undefined);
-        }
+        if (evt.delta?.thinking) onChunk(undefined, evt.delta.thinking);
+        if (evt.delta?.text) onChunk(evt.delta.text, undefined);
       }
     });
     return;
@@ -275,9 +307,9 @@ export async function streamChatCompletion(
   let resp: Response | null = null;
   let lastErr = '连接模型接口失败';
   for (const url of candidates) {
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    const baseHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
     if (profile.apiKey) {
-      headers.Authorization = `Bearer ${profile.apiKey}`;
+      baseHeaders.Authorization = `Bearer ${profile.apiKey}`;
     }
     const payload: Record<string, unknown> = {
       model: modelName,
@@ -287,9 +319,13 @@ export async function streamChatCompletion(
     if (!fixedTemp) {
       payload.temperature = profile.temperature ?? 0.2;
     }
+    if (maxTokens) {
+      if (fixedTemp) payload.max_completion_tokens = maxTokens;
+      else payload.max_tokens = maxTokens;
+    }
     const attempt = await fetch(url, {
       method: 'POST',
-      headers,
+      headers: mergeCustomHeaders(baseHeaders, profile.customHeaders),
       body: JSON.stringify(payload),
       signal,
     });
@@ -318,7 +354,6 @@ export async function streamChatCompletion(
     try {
       evt = JSON.parse(dataStr) as typeof evt;
     } catch {
-      // ignore malformed SSE keepalive line
       return;
     }
     if (evt.error?.message) {
@@ -326,12 +361,8 @@ export async function streamChatCompletion(
     }
     const delta = evt.choices?.[0]?.delta;
     const reasoning = delta?.reasoning_content || delta?.reasoning;
-    if (reasoning) {
-      onChunk(undefined, reasoning);
-    }
-    if (delta?.content) {
-      onChunk(delta.content, undefined);
-    }
+    if (reasoning) onChunk(undefined, reasoning);
+    if (delta?.content) onChunk(delta.content, undefined);
   });
 }
 
@@ -352,8 +383,7 @@ async function readSseLines(resp: Response, onData: (dataStr: string) => void): 
     for (const line of lines) {
       const trimmed = line.trim();
       if (!trimmed || !trimmed.startsWith('data:')) continue;
-      const dataStr = trimmed.slice(5).trim();
-      onData(dataStr);
+      onData(trimmed.slice(5).trim());
     }
   }
   if (buffer.trim().startsWith('data:')) {
