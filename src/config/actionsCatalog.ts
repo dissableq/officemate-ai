@@ -125,6 +125,23 @@ export const INSTANT_ACTIONS: Record<OfficeAppType, InstantActionItem[]> = {
       ],
     },
     {
+      id: 'word-table-crosspage',
+      label: '跨页断行+表头重复',
+      desc: '允许全文表格跨页断行并开启首行表头跨页自动重复（避免下一页大片留白）',
+      keywords: 'word table break page repeat header 跨页 断行 表头 重复',
+      actions: [
+        {
+          type: 'word.format_tables',
+          title: '开启表格跨页断行与表头重复',
+          params: {
+            allowBreakAcrossPages: true,
+            repeatHeaderRow: true,
+            headerRows: 1,
+          },
+        },
+      ],
+    },
+    {
       id: 'word-track',
       label: '开启修订模式',
       desc: '开启 Word 修订留痕（Track Changes），方便修改合同/公文时逐条核对',
@@ -220,6 +237,21 @@ export const QUICK_PROMPTS: Record<OfficeAppType, QuickPromptItem[]> = {
       prompt: '请使用 word.format_tables 统一美化当前文档中的所有表格，启用窗口自适应列宽、深色表头与浅灰斑马纹。',
     },
     {
+      title: '光标处精准断行 / 拆分单元格',
+      desc: '在表格光标位置插入软换行，或将当前单元格一分为二',
+      prompt: '请检查我当前 Word 光标所在单元格和 │ 位置，先在光标处用 word.insert_break 插入软换行（如我希望拆成两格，请改用 word.edit_table_structure 的 split_cell + splitAtCursor: true）。',
+    },
+    {
+      title: '重构表格行列与单元格数量',
+      desc: '增删行列、调整表格尺寸、合并/拆分单元格或拆表',
+      prompt: '请根据文档表格结构预览，使用 word.edit_table_structure 帮我调整当前表格的行列数量或合并/拆分单元格，并用 word.update_table_cells 补齐内容。',
+    },
+    {
+      title: '学术三线表与页面分栏设置',
+      desc: '设为三线表、表头跨页重复、允许跨页断行或调整纸张/分栏',
+      prompt: '请使用 word.format_tables 将当前表格设置为标准三线表（borderStyle: "three_line"）、垂直居中、允许跨页断行并重复表头；如需分栏或换纸张请同时调用 word.page_setup。',
+    },
+    {
       title: '润色选中段落或添加审阅批注',
       desc: '针对当前选中段落进行专业表达优化',
       prompt: '请帮我润色并精简当前选中的 Word 段落，使语气更专业流畅，并用替换选区直接写回。',
@@ -267,6 +299,9 @@ export const WEB_QUICK_PILLS: Record<OfficeAppType, WebQuickPillItem[]> = {
   word: [
     { label: '全文智能排版', prompt: '使用 word.auto_typeset 对整篇 Word 文档执行商务风格一键排版并添加页码、美化表格' },
     { label: '学术/公文排版', prompt: '使用 word.auto_typeset 对整篇文档执行学术规范排版（宋体小四、1.5倍行距、首行缩进2字符）' },
+    { label: '光标处断行', prompt: '根据我当前 Word 光标位置（│），使用 word.insert_break（breakType: "line"）在选定位置插入软换行' },
+    { label: '拆单元格/改行列', prompt: '使用 word.edit_table_structure 在光标处拆分单元格或调整当前表格行列数量' },
+    { label: '跨页断行/三线表', prompt: '使用 word.format_tables 开启表格允许跨页断行与表头重复，或改为标准三线表（borderStyle: "three_line"）' },
     { label: '美化全文表格', prompt: '使用 word.format_tables 统一美化文档中的全部表格并自适应列宽' },
     { label: '重构润色全文', prompt: '优化整篇文档的逻辑结构与标题层级，并通过 word.replace_document 写回文档主体' },
   ],

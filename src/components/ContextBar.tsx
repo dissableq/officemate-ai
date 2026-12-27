@@ -119,16 +119,28 @@ export function ContextBar({
     }
 
     if (context.app === 'word') {
+      const tbl = context.inTable && context.activeTable ? context.activeTable : null;
+      const tblCoord = tbl
+        ? tbl.startRow === tbl.endRow && tbl.startCol === tbl.endCol
+          ? `表#${tbl.tableIndex} R${tbl.startRow}C${tbl.startCol}`
+          : `表#${tbl.tableIndex} R${tbl.startRow}-${tbl.endRow}C${tbl.startCol}-${tbl.endCol}`
+        : null;
       return (
         <>
           <span className="context-doc" title={context.documentName}>
             {context.documentName}
           </span>
-          <span className="context-addr">
-            {context.hasSelection
-              ? `已选 ${(context.selectionText || '').length} 字`
-              : `${context.pageCount || 1} 页 · ${context.wordCount || 0} 字`}
-          </span>
+          {tblCoord ? (
+            <span className="context-addr" title={`当前位于表格 #${tbl?.tableIndex}（${tbl?.rowCount}×${tbl?.colCount}）`}>
+              {tblCoord}
+            </span>
+          ) : (
+            <span className="context-addr">
+              {context.hasSelection
+                ? `已选 ${(context.selectionText || '').length} 字`
+                : `${context.pageCount || 1} 页 · ${context.wordCount || 0} 字`}
+            </span>
+          )}
           {!compact && (
             <span className="context-pill-muted">
               {context.paragraphCount || 0} 段{(context.tableCount || 0) > 0 ? ` · ${context.tableCount} 表` : ''}
@@ -319,7 +331,14 @@ export function ContextBar({
 
       {expanded && connected && context?.app === 'word' && (
         <div className="word-preview-box">
-          {context.hasSelection && context.selectionText?.trim() ? (
+          {context.inTable && context.activeTable?.cellTextWithCursor !== undefined ? (
+            <>
+              <span style={{ fontWeight: 600, color: 'var(--accent)' }}>
+                {`【表格 #${context.activeTable.tableIndex} · 第 ${context.activeTable.startRow} 行第 ${context.activeTable.startCol} 列】`}
+              </span>
+              {context.activeTable.cellTextWithCursor.slice(0, 280) || '（空白单元格）'}
+            </>
+          ) : context.hasSelection && context.selectionText?.trim() ? (
             <>
               <span style={{ fontWeight: 600, color: 'var(--accent)' }}>【当前选中】</span>
               {context.selectionText.trim().slice(0, 280)}

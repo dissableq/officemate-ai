@@ -168,6 +168,66 @@ test('updateUtils handles semver comparison, mirror prefix normalization, manife
   assert.equal(updateUtilsMod.parseSha256Sums(sums, 'missing.exe'), undefined);
 });
 
+test('promptBuilder serializes Word activeTable cursor, tablesPreview, pageLayout, and new schemas', () => {
+  const ctx = {
+    app: 'word',
+    connected: true,
+    openApps: ['word'],
+    activeWindow: null,
+    undoAvailable: 0,
+    documentName: '合同.docx',
+    hasSelection: false,
+    paragraphCount: 12,
+    tableCount: 1,
+    pageCount: 2,
+    wordCount: 520,
+    inTable: true,
+    activeTable: {
+      tableIndex: 1,
+      rowCount: 3,
+      colCount: 2,
+      startRow: 2,
+      endRow: 2,
+      startCol: 2,
+      endCol: 2,
+      cellText: '第一条 第二条',
+      cellCursorOffset: 4,
+      cellCursorEndOffset: 4,
+      cellTextWithCursor: '第一条 │第二条',
+    },
+    tablesPreview: [
+      {
+        tableIndex: 1,
+        rowCount: 3,
+        colCount: 2,
+        uniform: true,
+        allowBreakAcrossPages: true,
+        repeatHeaderRow: true,
+        previewRows: [['项目', '条款'], ['交付', '第一条 第二条']],
+      },
+    ],
+    pageLayout: {
+      orientation: 'portrait',
+      paperSize: 'A4',
+      pageWidthCm: 21,
+      pageHeightCm: 29.7,
+      columns: 2,
+      marginsCm: { top: 2.54, bottom: 2.54, left: 3.18, right: 3.18 },
+    },
+  };
+  const serialized = promptMod.serializeOfficeContext(ctx, 'document');
+  assert.ok(serialized.includes('表格 #1（共 3 行 × 2 列），当前位置：第 2 行第 2 列'));
+  assert.ok(serialized.includes('第一条 │第二条'));
+  assert.ok(serialized.includes('允许跨页断行，表头跨页重复'));
+  assert.ok(serialized.includes('分栏 2 栏'));
+
+  const sysPrompt = promptMod.buildApiSystemPrompt(ctx, 'document');
+  assert.ok(sysPrompt.includes('word.insert_break'));
+  assert.ok(sysPrompt.includes('word.edit_table_structure'));
+  assert.ok(sysPrompt.includes('word.update_table_cells'));
+  assert.ok(sysPrompt.includes('splitAtCursor'));
+});
+
 test.after(() => {
   fs.rmSync(outDir, { recursive: true, force: true });
 });

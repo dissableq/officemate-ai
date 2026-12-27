@@ -103,10 +103,53 @@ export function serializeOfficeContext(
       `- 文档名：${ctx.documentName || '未命名'}（约 ${ctx.pageCount || 1} 页，${ctx.wordCount || 0} 字，共 ${ctx.paragraphCount || 0} 段，${ctx.tableCount || 0} 个表格）`,
       `- 是否选中文本：${ctx.hasSelection ? '是' : '否（仅光标定位）'}`,
     ];
+    if (ctx.pageLayout) {
+      const ly = ctx.pageLayout;
+      const m = ly.marginsCm;
+      parts.push(
+        `- 页面版式：${ly.paperSize}（${ly.pageWidthCm}×${ly.pageHeightCm}cm，${ly.orientation === 'landscape' ? '横向' : '纵向'}），分栏 ${ly.columns} 栏，页边距 上${m.top}/下${m.bottom}/左${m.left}/右${m.right}cm`
+      );
+    }
     if (ctx.hasSelection && ctx.selectionText) {
       parts.push(`- 选中文本：\n"""\n${ctx.selectionText.slice(0, 2000)}\n"""`);
     }
-    parts.push(`- 光标所在段落：${(ctx.currentParagraphText || '').slice(0, 600)}`);
+    if (ctx.inTable && ctx.activeTable) {
+      const t = ctx.activeTable;
+      const spanDesc =
+        t.startRow === t.endRow && t.startCol === t.endCol
+          ? `第 ${t.startRow} 行第 ${t.startCol} 列`
+          : `第 ${t.startRow}–${t.endRow} 行，第 ${t.startCol}–${t.endCol} 列`;
+      parts.push(
+        `- 当前光标位于表格内：表格 #${t.tableIndex}（共 ${t.rowCount} 行 × ${t.colCount} 列），当前位置：${spanDesc}`
+      );
+      if (t.cellTextWithCursor !== undefined) {
+        parts.push(
+          `- 当前单元格内容与光标位置（│ 表示光标，【...】表示选中文本，↵ 表示换行）：\n"""\n${t.cellTextWithCursor}\n"""`
+        );
+      }
+    } else if (ctx.paragraphCursorText) {
+      parts.push(
+        `- 光标所在段落与精确位置（│ 表示光标，【...】表示选中文本，↵ 表示换行）：${ctx.paragraphCursorText.slice(0, 600)}`
+      );
+    } else {
+      parts.push(`- 光标所在段落：${(ctx.currentParagraphText || '').slice(0, 600)}`);
+    }
+    if (scope === 'document' && ctx.tablesPreview && ctx.tablesPreview.length > 0) {
+      const tableLines: string[] = [];
+      for (const tbl of ctx.tablesPreview) {
+        const flags: string[] = [];
+        if (!tbl.uniform) flags.push('含合并单元格');
+        if (tbl.allowBreakAcrossPages === true) flags.push('允许跨页断行');
+        else if (tbl.allowBreakAcrossPages === false) flags.push('禁止跨页断行');
+        if (tbl.repeatHeaderRow === true) flags.push('表头跨页重复');
+        const flagStr = flags.length > 0 ? `，${flags.join('，')}` : '';
+        tableLines.push(`  [表格 #${tbl.tableIndex}] ${tbl.rowCount} 行 × ${tbl.colCount} 列${flagStr}`);
+        tbl.previewRows.forEach((row, rIdx) => {
+          tableLines.push(`    R${rIdx + 1}: | ${row.join(' | ')} |`);
+        });
+      }
+      parts.push(`- 文档表格结构预览：\n${tableLines.join('\n')}`);
+    }
     if (scope === 'document' && ctx.documentPreview) {
       parts.push(`- 文档主体结构与段落内容（[P序号] 可用于精确段落操作）：\n"""\n${ctx.documentPreview.slice(0, 4800)}\n"""`);
     } else {
@@ -182,15 +225,18 @@ JSON 格式：
    - "excel.create_pivot_table": { "sourceRange": "USED_RANGE", "sheetName": "可选源表名", "rowField": "行字段", "columnField": "可选列字段", "valueField": "汇总值字段" }
    - "excel.cross_sheet_lookup": { "lookupSheet": "源表名", "keyColumn": "A", "lookupKeyColumn": "A", "returnColumn": "B", "targetColumn": "可选目标列", "header": "跨表匹配结果" }（优先生成 XLOOKUP，旧版自动回退 INDEX/MATCH）
 
-2. Word（支持全文主体改写、按段落编辑、全文智能排版、页面设置与表格美化）：
+2. Word（支持全文主体改写、按段落编辑、全文智能排版、纸张分栏、表格结构重构、精确断行与表格高级排版）：
    - "word.auto_typeset": { "preset": "business"|"academic"|"official"|"clean", "titleFont": "微软雅黑", "bodyFont": "宋体", "bodySize": 12, "lineSpacing": 1.5, "firstLineIndentChars": 2, "margins": "normal"|"narrow"|"moderate"|"wide"|"official", "addPageNumbers": true, "formatTables": true }（全文一键智能排版）
-   - "word.page_setup": { "orientation": "portrait"|"landscape", "margins": "normal"|"narrow"|"moderate"|"wide"|"official", "headerText": "页眉文字", "footerText": "页脚文字", "addPageNumbers": true }
+   - "word.page_setup": { "orientation": "portrait"|"landscape", "paperSize": "A4"|"A3"|"A5"|"B5"|"Letter"|"Legal", "pageWidthCm": 21, "pageHeightCm": 29.7, "columns": 1|2|3|4, "columnSpacingCm": 0.8, "lineBetweenColumns": false, "differentFirstPage": false, "sectionIndex": "current"|1, "margins": "normal"|"narrow"|"moderate"|"wide"|"official", "topCm": 2.5, "bottomCm": 2.5, "leftCm": 2.8, "rightCm": 2.6, "headerText": "页眉文字", "footerText": "页脚文字", "addPageNumbers": true }
+   - "word.insert_break": { "breakType": "line"|"paragraph"|"page"|"column"|"section_next"|"section_continuous", "position": "cursor"|"before_selection"|"after_selection"|"replace_selection"|"before_text"|"after_text"|"replace_text"|"before_paragraph"|"after_paragraph"|"end", "anchorText": "可选锚点关键词", "replaceAll": false, "scope": "cell"|"table"|"selection"|"paragraph"|"document", "tableIndex": 1, "row": 1, "col": 1, "paragraphIndex": 5, "count": 1 }（"line" 为格内/段内软换行 Shift+Enter，"paragraph" 为硬回车 Enter，也可插入分页/分栏/分节符）
+   - "word.edit_table_structure": { "tableIndex": 1, "operation": "add_rows"|"delete_rows"|"add_columns"|"delete_columns"|"resize"|"merge_cells"|"split_cell"|"split_table"|"delete_table", "count": 1, "beforeRow": 2, "afterRow": 2, "rowIndex": 2, "rowIndices": [2, 3], "beforeCol": 2, "afterCol": 2, "colIndex": 2, "colIndices": [2, 3], "targetRows": 5, "targetCols": 4, "startRow": 1, "startCol": 1, "endRow": 1, "endCol": 2, "row": 2, "col": 1, "numRows": 2, "numCols": 1, "splitAtCursor": false, "splitContentBy": "", "mergeBeforeSplit": false }（调整已有表格单元格数量、合并/拆分单元格或拆表；splitAtCursor=true 可直接按光标所在位置把当前单元格一分为二并分配前后文字）
+   - "word.update_table_cells": { "tableIndex": 1, "lineBreakMode": "soft"|"paragraph", "cells": [{ "row": 1, "col": 1, "text": "内容", "bold": true, "fillColor": "#EFF6FF", "align": "center", "verticalAlign": "center" }], "startRow": 1, "startCol": 1, "values": [["a", "b"]] }（精确批量改写单元格文本与局部格式）
+   - "word.format_tables": { "tableIndex": 1, "scope": "all"|"current", "borderStyle": "all"|"three_line"|"none", "borderColor": "#CBD5E1", "columnWidthsCm": [3, 6, 4], "columnWidthsPercent": [25, 50, 25], "rowHeightCm": 0.9, "rowHeightRule": "auto"|"at_least"|"exact", "rowIndices": [1, 2], "allowBreakAcrossPages": true, "repeatHeaderRow": true, "headerRows": 1, "align": "left"|"center"|"right"|"justify", "headerAlign": "center", "verticalAlign": "top"|"center"|"bottom", "cellPaddingCm": 0.15, "headerFillColor": "#1E3A8A", "headerFontColor": "#FFFFFF", "zebraFillColor": "#F8FAFC", "fontName": "微软雅黑", "fontSize": 10, "autoFit": true, "borders": true }（不传 tableIndex 与 scope 时美化全文全部表格；支持三线表、跨页断行与表头重复）
    - "word.format_paragraphs": { "scope": "document"|"selection"|"paragraphs", "paragraphIndices": [1, 2], "style": "title"|"heading1"|"heading2"|"heading3"|"normal", "fontName": "微软雅黑", "fontSize": 11, "bold": false, "italic": false, "underline": false, "fontColor": "#1F2937", "align": "left"|"center"|"right"|"justify", "lineSpacing": 1.5, "spaceBefore": 0, "spaceAfter": 6, "firstLineIndentChars": 2, "listType": "bullet"|"number"|"none" }
    - "word.replace_document": { "text": "# 标题\\n\\n正文内容..." } 或 { "blocks": [{ "type": "title"|"heading1"|"heading2"|"heading3"|"normal"|"bullet"|"number", "text": "..." }] }（重写/重构整篇文档主体）
    - "word.update_paragraph": { "paragraphIndex": 1, "mode": "replace"|"insert_before"|"insert_after"|"delete", "text": "段落新内容", "style": "heading1"|"heading2"|"normal" }
    - "word.find_replace": { "find": "旧词", "replaceWith": "新词", "scope": "document"|"selection", "matchCase": false }
    - "word.insert_page_break": { "position": "cursor"|"end"|"before_paragraph", "paragraphIndex": 5 }
-   - "word.format_tables": { "tableIndex": 1, "headerFillColor": "#1E3A8A", "headerFontColor": "#FFFFFF", "zebraFillColor": "#F8FAFC", "fontName": "微软雅黑", "fontSize": 10, "autoFit": true, "borders": true }（不传 tableIndex 则美化全文全部表格）
    - "word.replace_selection": { "text": "替换后的正文" }
    - "word.insert_text": { "text": "插入内容", "position": "cursor"|"start"|"end", "style": "title"|"heading1"|"heading2"|"heading3"|"normal" }
    - "word.insert_table": { "headers": ["列1","列2"], "rows": [["a","b"]], "position": "cursor"|"end" }
@@ -226,7 +272,8 @@ export function buildApiSystemPrompt(
     '1. 严格基于下方提供的【真实文档主体结构、段落大纲与选区坐标】作答，绝对不要编造不存在的行号、列名、段落或页面。',
     '2. 当用户提出排版、美化、重写、整理、页眉页脚、页面设置、全局替换或结构调整等需求时，直接调用对应的全文主体与排版动作（如 excel.format_sheet / excel.page_setup / word.auto_typeset / word.format_paragraphs / word.replace_document / ppt.auto_typeset / ppt.format_slide 等），不要局限于单个选区。',
     '3. Excel 涉及计算优先使用原生英文动态公式（excel.write_formulas），并注意不要覆盖表头行。',
-    '4. 如果用户的需求需要直接操作文档，务必在回答末尾输出标准 ```office-actions``` 代码块。如果只是纯问答分析，直接用中文清晰作答即可。',
+    '4. Word 涉及“断行”或“改表格结构”时请精准区分：① 格内/段内文字换行用 word.insert_break（breakType: "line" 软换行或 "paragraph" 回车，可配 anchorText/scope 或直接用 cursor）；② 拆分单元格/拆分表格/增删行列/调整总单元格数/合并单元格用 word.edit_table_structure（在光标处把单元格一分为二时传 operation: "split_cell", splitAtCursor: true）；③ 跨页断行与表头跨页重复、列宽比例、三线表用 word.format_tables（allowBreakAcrossPages / repeatHeaderRow / columnWidthsPercent / borderStyle: "three_line"）。',
+    '5. 如果用户的需求需要直接操作文档，务必在回答末尾输出标准 ```office-actions``` 代码块。如果只是纯问答分析，直接用中文清晰作答即可。',
     '',
     ACTION_SCHEMA_GUIDE,
     '',
@@ -255,6 +302,6 @@ export function buildWebAiPrompt(
     '  ]',
     '}',
     '```',
-    '可用 type 涵盖整表/全文主体与排版：excel.format_sheet / excel.page_setup / excel.format_range / excel.freeze_panes / excel.merge_cells / excel.set_dimensions / excel.auto_filter / excel.manage_sheet / excel.find_replace / excel.write_values / excel.write_formulas / excel.auto_sum / excel.conditional_highlight / excel.clean_data / excel.sort_range / excel.add_sheet / excel.create_chart / excel.diagnose_formulas / excel.create_pivot_table / excel.cross_sheet_lookup / word.auto_typeset / word.page_setup / word.format_paragraphs / word.replace_document / word.update_paragraph / word.find_replace / word.insert_page_break / word.format_tables / word.replace_selection / word.insert_text / word.insert_table / word.add_comment / word.set_track_changes / word.export_comments / ppt.auto_typeset / ppt.format_slide / ppt.update_slide_text / ppt.add_slide / ppt.delete_slide / ppt.duplicate_slide / ppt.reorder_slide / ppt.add_textbox / ppt.add_table / ppt.find_replace / ppt.set_notes / ppt.audit_consistency / ppt.export_notes。',
+    '可用 type 涵盖整表/全文主体与排版：excel.format_sheet / excel.page_setup / excel.format_range / excel.freeze_panes / excel.merge_cells / excel.set_dimensions / excel.auto_filter / excel.manage_sheet / excel.find_replace / excel.write_values / excel.write_formulas / excel.auto_sum / excel.conditional_highlight / excel.clean_data / excel.sort_range / excel.add_sheet / excel.create_chart / excel.diagnose_formulas / excel.create_pivot_table / excel.cross_sheet_lookup / word.auto_typeset / word.page_setup / word.insert_break / word.edit_table_structure / word.update_table_cells / word.format_tables / word.format_paragraphs / word.replace_document / word.update_paragraph / word.find_replace / word.insert_page_break / word.replace_selection / word.insert_text / word.insert_table / word.add_comment / word.set_track_changes / word.export_comments / ppt.auto_typeset / ppt.format_slide / ppt.update_slide_text / ppt.add_slide / ppt.delete_slide / ppt.duplicate_slide / ppt.reorder_slide / ppt.add_textbox / ppt.add_table / ppt.find_replace / ppt.set_notes / ppt.audit_consistency / ppt.export_notes。',
   ].join('\n');
 }

@@ -56,6 +56,44 @@ export interface WordParagraphOutlineItem {
   text: string;
 }
 
+export interface WordActiveTableInfo {
+  tableIndex: number;
+  rowCount: number;
+  colCount: number;
+  startRow: number;
+  endRow: number;
+  startCol: number;
+  endCol: number;
+  cellText?: string;
+  cellCursorOffset?: number;
+  cellCursorEndOffset?: number;
+  cellTextWithCursor?: string;
+}
+
+export interface WordTablePreview {
+  tableIndex: number;
+  rowCount: number;
+  colCount: number;
+  uniform: boolean;
+  allowBreakAcrossPages: boolean | null;
+  repeatHeaderRow: boolean | null;
+  previewRows: string[][];
+}
+
+export interface WordPageLayoutInfo {
+  orientation: 'portrait' | 'landscape' | string;
+  paperSize: string;
+  pageWidthCm: number;
+  pageHeightCm: number;
+  columns: number;
+  marginsCm: {
+    top: number;
+    bottom: number;
+    left: number;
+    right: number;
+  };
+}
+
 export interface OfficeWindowSummary {
   hwnd: number;
   app: Exclude<OfficeAppType, 'none'>;
@@ -112,9 +150,14 @@ export interface OfficeContext {
   pageCount?: number;
   wordCount?: number;
   currentParagraphText?: string;
+  paragraphCursorText?: string;
   cursorContext?: string;
   documentOutline?: WordParagraphOutlineItem[];
   documentPreview?: string;
+  inTable?: boolean;
+  activeTable?: WordActiveTableInfo | null;
+  tablesPreview?: WordTablePreview[];
+  pageLayout?: WordPageLayoutInfo | null;
 
   // PPT fields
   presentationName?: string;

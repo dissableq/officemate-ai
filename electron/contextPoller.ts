@@ -34,6 +34,14 @@ export function computeContextSignature(ctx: OfficeContext): string {
     we: ctx.selectionEnd,
     wt: ctx.selectionText?.slice(0, 200),
     wp: ctx.currentParagraphText?.slice(0, 200),
+    wpc: ctx.paragraphCursorText?.slice(0, 200),
+    wtbl: ctx.inTable && ctx.activeTable
+      ? `${ctx.activeTable.tableIndex}:${ctx.activeTable.rowCount}x${ctx.activeTable.colCount}:${ctx.activeTable.startRow}-${ctx.activeTable.endRow}:${ctx.activeTable.startCol}-${ctx.activeTable.endCol}:${ctx.activeTable.cellCursorOffset ?? ''}-${ctx.activeTable.cellCursorEndOffset ?? ''}:${(ctx.activeTable.cellText || '').slice(0, 120)}`
+      : '',
+    wtbls: ctx.tablesPreview?.map((t) => `${t.tableIndex}:${t.rowCount}x${t.colCount}:${t.allowBreakAcrossPages}:${t.repeatHeaderRow}`),
+    wlay: ctx.pageLayout
+      ? `${ctx.pageLayout.paperSize}:${ctx.pageLayout.orientation}:${ctx.pageLayout.columns}:${ctx.pageLayout.marginsCm.top}-${ctx.pageLayout.marginsCm.left}`
+      : '',
     ppt: ctx.presentationName,
     slide: ctx.currentSlideIndex,
     sc: ctx.slideCount,
