@@ -1,9 +1,9 @@
 {
-  "version": "0.3.0",
-  "tag": "v0.3.0",
-  "publishedAt": "2026-12-26T10:03:41.921Z",
-  "fileName": "OfficeMate-AI-Setup-0.3.0.exe",
-  "fileSize": 104979800,
-  "sha256": "353510ccbdd03d492259754cf1bd28ca947b471025a84a24cc2f4919fa50d20f",
-  "releaseNotes": "- feat: v0.3.0 architecture refactor, UX overhaul, in-app updater, hot registry, and Office bridge fixes [minor]"
+  "version": "0.4.0",
+  "tag": "v0.4.0",
+  "publishedAt": "2026-12-27T09:48:27.376Z",
+  "fileName": "OfficeMate-AI-Setup-0.4.0.exe",
+  "fileSize": 105013176,
+  "sha256": "b24e6156abb0707c7f31bd23ed289ae0186e68cb46c4a3c9122dab6c00d4a4ed",
+  "releaseNotes": "- feat(word): add table structure editing, cursor-aware line breaks, and advanced page/table layout [minor]"
 }
